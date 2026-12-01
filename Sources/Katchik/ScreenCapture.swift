@@ -134,13 +134,13 @@ struct RegionGesture {
     private var selectionScreens: [CGRect] = []
     private var suggestions: WindowSuggestions?
     private var holdTask: Task<Void, Never>?
-    private var inputMonitor: Any?
     private(set) var gesture = RegionGesture()
     private(set) var videoResolution: MovieResolution?
     var isSelecting: Bool { completion != nil }
 
     func begin(on displays: [CaptureDisplay], videoResolution: MovieResolution? = nil, _ completion: @escaping (CGRect?) -> Void) {
         guard !isSelecting else { return }
+        NSApp.activate(ignoringOtherApps: true)
         self.completion = completion
         self.videoResolution = videoResolution
         selectionScreens = displays.map(\.frame)
@@ -152,8 +152,9 @@ struct RegionGesture {
         mouseMoved(to: pointer)
         var focused: SelectionPanel?
         for screen in displays {
-            let panel = SelectionPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
+            let panel = SelectionPanel(contentRect: screen.frame, styleMask: [.borderless],
                                        backing: .buffered, defer: false)
+            panel.selector = self
             panel.isReleasedWhenClosed = false
             panel.isFloatingPanel = true
             panel.level = .screenSaver
@@ -164,6 +165,7 @@ struct RegionGesture {
             panel.backgroundColor = .clear
             panel.hasShadow = false
             panel.isMovable = false
+            panel.ignoresMouseEvents = false
             panel.acceptsMouseMovedEvents = true
             let view = SelectionView(frame: CGRect(origin: .zero, size: screen.frame.size))
             view.selector = self
@@ -176,37 +178,9 @@ struct RegionGesture {
             if screen.frame.contains(pointer) { focused = panel }
         }
         guard let keyPanel = focused ?? panels.first else { cancel(); return }
-        NSApp.activate(ignoringOtherApps: true)
         keyPanel.makeKey()
         if let content = keyPanel.contentView { keyPanel.makeFirstResponder(content) }
-        installInputMonitor()
         NSCursor.crosshair.set()
-    }
-
-    private func installInputMonitor() {
-        inputMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .keyDown]) {
-            [weak self] event in
-            guard let self, self.isSelecting, let panel = event.window as? SelectionPanel,
-                  self.panels.contains(where: { $0 === panel }) else { return event }
-            let point = panel.convertPoint(toScreen: event.locationInWindow)
-            switch event.type {
-            case .leftMouseDown:
-                self.mouseDown(at: point, time: event.timestamp)
-            case .leftMouseDragged:
-                self.mouseDragged(to: point, time: event.timestamp)
-            case .leftMouseUp:
-                self.mouseUp(at: point, time: event.timestamp)
-            case .rightMouseDown:
-                self.cancel()
-                return nil
-            case .keyDown where event.keyCode == 53:
-                self.cancel()
-                return nil
-            default:
-                return event
-            }
-            return nil
-        }
     }
 
     func mouseMoved(to point: CGPoint) {
@@ -255,8 +229,6 @@ struct RegionGesture {
         completion = nil
         holdTask?.cancel()
         holdTask = nil
-        if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
-        inputMonitor = nil
         suggestions?.cancel()
         suggestions = nil
         gesture = RegionGesture()
@@ -270,9 +242,33 @@ struct RegionGesture {
 }
 
 private final class SelectionPanel: NSPanel {
+    weak var selector: RegionSelector?
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
+    override func sendEvent(_ event: NSEvent) {
+        let point = convertPoint(toScreen: event.locationInWindow)
+        switch event.type {
+        case .leftMouseDown:
+            super.sendEvent(event)
+            selector?.mouseDown(at: point, time: event.timestamp)
+        case .leftMouseDragged:
+            super.sendEvent(event)
+            selector?.mouseDragged(to: point, time: event.timestamp)
+        case .leftMouseUp:
+            super.sendEvent(event)
+            selector?.mouseUp(at: point, time: event.timestamp)
+        case .rightMouseDown:
+            super.sendEvent(event)
+            selector?.cancel()
+        case .keyDown where event.keyCode == 53:
+            super.sendEvent(event)
+            selector?.cancel()
+        default:
+            super.sendEvent(event)
+        }
+    }
 }
 
 private final class SelectionView: NSView {
