@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>fr</string>
+    <key>CFBundleDisplayName</key><string>Katchik</string>
+    <key>CFBundleName</key><string>Katchik</string>
+    <key>CFBundleExecutable</key><string>Katchik</string>
+    <key>CFBundleIdentifier</key><string>fr.lumafr.declic</string>
+    <key>CFBundleIconFile</key><string>Katchik</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.9.3</string>
+    <key>CFBundleVersion</key><string>13</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSScreenCaptureUsageDescription</key><string>Katchik capture la zone de l’écran que vous sélectionnez pour en faire une image ou une vidéo.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Katchik enregistre votre voix uniquement si vous choisissez un micro pour la vidéo.</string>
+    <key>NSAudioCaptureUsageDescription</key><string>Katchik inclut le son des applications lorsque vous activez le son du Mac pour une vidéo.</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>Katchik enregistre vos PNG et vos vidéos dans Téléchargements.</string>
+</dict>
+</plist>

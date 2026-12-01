@@ -1,0 +1,164 @@
+import AppKit
+import ImageIO
+import SwiftUI
+import XCTest
+@testable import Katchik
+
+final class HistoryTests: XCTestCase {
+    private func image(_ width: Int = 960) throws -> CGImage {
+        let ctx = try imageContext(width: width, height: 480, colorSpace: nil)
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: 480))
+        return try XCTUnwrap(ctx.makeImage())
+    }
+
+    @MainActor func testBothCaptureModesAndReopeningWithoutDuplicates() async throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = CaptureHistory(directory: folder)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        var presented: Editor?
+        let delegate = AppDelegate(pasteboard: board, history: store, downloads: { folder },
+                                   present: { presented = $0 as? Editor })
+        let original = try image()
+        let count = NSApp.windows.filter { $0.windowController is Editor }.count
+        await delegate.acceptCapture(original, action: .copy)
+        XCTAssertEqual(store.entries.count, 1)
+        XCTAssertEqual(NSApp.windows.filter { $0.windowController is Editor }.count, count)
+        XCTAssertNil(presented)
+        let quick = try XCTUnwrap(store.entries.first)
+        XCTAssertEqual(try ImageOutput.encoded(store.document(for: quick).original), board.data(forType: .png))
+        let changes = board.changeCount
+        await delegate.acceptCapture(original, action: .annotate)
+        XCTAssertEqual(board.changeCount, changes)
+        XCTAssertEqual(store.entries.count, 2)
+        XCTAssertNotEqual(store.entries[0].id, quick.id)
+        XCTAssertEqual(store.entries[1].id, quick.id)
+        let key = store.entries[0].id
+        let editor = try XCTUnwrap(presented)
+        XCTAssertEqual(editor.historyID, key)
+        let green = CGColor(srgbRed: 0, green: 0.6, blue: 0, alpha: 1)
+        editor.canvas.document.append(.outline(.oval, CGRect(x: 20, y: 30, width: 400, height: 200), green, 14))
+        editor.canvas.document.append(.text("Étape 2", .init(x: 80, y: 160), green, 30))
+        editor.undo(nil)
+        let annotated = try ImageOutput.encoded(editor.canvas.document.rendered())
+        editor.copy(nil)
+        editor.saveCapture(nil)
+        XCTAssertEqual(store.entries.count, 2)
+        editor.close()
+
+        let reopened = CaptureHistory(directory: folder)
+        try reopened.load()
+        XCTAssertEqual(reopened.entries.map(\.id), [key, quick.id])
+        let doc = try reopened.document(for: reopened.entries[0])
+        XCTAssertEqual(doc.annotations.count, 1)
+        XCTAssertEqual(doc.redoStack.count, 1)
+        XCTAssertEqual(try ImageOutput.encoded(doc.rendered()), annotated)
+        doc.redo()
+        XCTAssertEqual(doc.annotations.count, 2)
+        delegate.openRecord(store.entries[0])
+        let browsingEditor = try XCTUnwrap(presented)
+        delegate.openRecord(store.entries[0])
+        XCTAssertIdentical(presented, browsingEditor)
+        XCTAssertEqual(browsingEditor.historyID, key)
+        let window = try XCTUnwrap(browsingEditor.window)
+        let tray = try XCTUnwrap(window.contentView?.subviews.compactMap { $0 as? NSHostingView<RecentCaptures> }.first)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(tray.frame.minY, 0, accuracy: 1)
+        XCTAssertEqual(tray.frame.height, RecentCaptures.height, accuracy: 1)
+        XCTAssertEqual(tray.rootView.current.id, key)
+        tray.rootView.open(quick)
+        XCTAssertIdentical(window, browsingEditor.window)
+        XCTAssertEqual(tray.rootView.current.id, quick.id)
+        XCTAssertTrue(browsingEditor.canvas.document.annotations.isEmpty)
+        let extra = Annotation.text("Sur la copie rapide", CGPoint(x: 55, y: 145), green, 20)
+        browsingEditor.canvas.document.append(extra)
+        tray.rootView.open(store.entries[0])
+        XCTAssertEqual(tray.rootView.current.id, key)
+        XCTAssertEqual(try ImageOutput.encoded(browsingEditor.canvas.document.rendered()), annotated)
+        XCTAssertTrue(browsingEditor.canvas.document.canRedo)
+        tray.rootView.open(quick)
+        XCTAssertEqual(browsingEditor.canvas.document.annotations.count, 1)
+        XCTAssertIdentical(browsingEditor.window, window)
+        XCTAssertIdentical(presented, browsingEditor)
+        XCTAssertEqual(browsingEditor.historyID, quick.id)
+        XCTAssertFalse(window.isVisible)
+        browsingEditor.close()
+    }
+
+    @MainActor func testRecentTrayIncludesCurrentCaptureDuringWritingAndWhenOlderThanTwelve() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = CaptureHistory(directory: folder)
+        let document = ImageDocument(try image(12))
+        let png = try ImageOutput.encoded(document.original)
+        let captures = (0..<14).map {
+            CaptureRecord(image: document.original, date: Date(timeIntervalSince1970: Double($0)), id: "capture-\($0)")
+        }
+        for record in captures { try await store.archive(record, document: document, png: png) }
+        let latest = Array(captures.reversed())
+        XCTAssertEqual(store.recent(including: latest[3]).map(\.id), latest.prefix(12).map(\.id))
+        XCTAssertEqual(store.recent(including: captures[0]).map(\.id), latest.prefix(11).map(\.id) + [captures[0].id])
+        try store.saveEdits(document, for: captures[0])
+        let active = try XCTUnwrap(store.recent(including: captures[0]).last)
+        XCTAssertNotEqual(active.revision, captures[0].revision)
+        XCTAssertEqual(active.revision, store.entries.last?.revision)
+        let pending = CaptureRecord(image: document.original)
+        XCTAssertEqual(store.recent(including: pending).map(\.id), [pending.id] + latest.prefix(11).map(\.id))
+        try await store.archive(pending, document: document, png: png)
+        XCTAssertEqual(store.recent(including: pending).map(\.id), [pending.id] + latest.prefix(11).map(\.id))
+    }
+
+    @MainActor func testThumbnailChangesAfterEditsUndoAndRelaunch() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = CaptureHistory(directory: folder)
+        let doc = ImageDocument(try image())
+        let record = CaptureRecord(image: doc.original)
+        try await store.archive(record, document: doc)
+        let before = try await store.thumbnail(for: store.entries[0])
+        XCTAssertEqual(before.width, 360)
+        doc.append(.outline(.rectangle, CGRect(x: 60, y: 40, width: 600, height: 330),
+                            CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), 32))
+        try store.saveEdits(doc, for: record)
+        let marked = try await store.thumbnail(for: store.entries[0])
+        XCTAssertNotEqual(try ImageOutput.encoded(before), try ImageOutput.encoded(marked))
+        let reload = CaptureHistory(directory: folder)
+        try reload.load()
+        let retained = try await reload.thumbnail(for: reload.entries[0])
+        XCTAssertEqual(try ImageOutput.encoded(marked), try ImageOutput.encoded(retained))
+        doc.undo()
+        try store.saveEdits(doc, for: record)
+        let afterUndo = try await store.thumbnail(for: store.entries[0])
+        XCTAssertEqual(try ImageOutput.encoded(before), try ImageOutput.encoded(afterUndo))
+    }
+
+    @MainActor func testImportDeduplicatesAndIgnoresIncompleteRecords() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let root = folder.appendingPathComponent("Captures")
+        let store = CaptureHistory(directory: root)
+        try store.load()
+        let url = folder.appendingPathComponent("ancienne.png")
+        let png = try ImageOutput.encoded(image(640))
+        try png.write(to: url)
+        async let first = store.importPNG(at: url)
+        async let second = store.importPNG(at: url)
+        let pair = try await (first, second)
+        XCTAssertEqual(pair.0.id, pair.1.id)
+        XCTAssertEqual(store.entries.count, 1)
+        XCTAssertEqual(try Data(contentsOf: url), png)
+        let broken = folder.appendingPathComponent("invalide.png")
+        try Data("invalide".utf8).write(to: broken)
+        do { _ = try await store.importPNG(at: broken); XCTFail("Un PNG invalide a été accepté.") }
+        catch {}
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".partiel"), withIntermediateDirectories: false)
+        let reload = CaptureHistory(directory: root)
+        try reload.load()
+        XCTAssertNil(reload.loadNotice)
+        XCTAssertEqual(reload.entries.count, 1)
+        XCTAssertEqual(try reload.document(for: reload.entries[0]).original.width, 640)
+    }
+}

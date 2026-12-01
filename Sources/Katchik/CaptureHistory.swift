@@ -1,0 +1,328 @@
+import AppKit
+import AVFoundation
+import CryptoKit
+import ImageIO
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct MovieReference: Codable, Equatable {
+    let exportedURL: URL
+    let bookmark: Data?
+    let duration: TimeInterval
+
+    init(url: URL, duration: TimeInterval) {
+        exportedURL = url
+        self.duration = duration
+        bookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+    }
+
+    func fileURL() throws -> URL {
+        var stale = false
+        let resolved = bookmark.flatMap { try? URL(resolvingBookmarkData: $0, options: [.withoutUI, .withoutMounting],
+                                                     relativeTo: nil, bookmarkDataIsStale: &stale) }
+        for url in [resolved, exportedURL].compactMap({ $0 }) where url.isFileURL {
+            if ["mp4", "mov"].contains(url.pathExtension.lowercased()),
+               (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true { return url }
+        }
+        throw MovieError.missingFile
+    }
+
+    @MainActor static func copyFile(at url: URL, to pasteboard: NSPasteboard) throws {
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { throw MovieError.missingFile }
+        pasteboard.clearContents()
+        guard pasteboard.writeObjects([url as NSURL]) else { throw KatchikError.clipboard }
+    }
+}
+
+struct CaptureRecord: Codable, Identifiable, Equatable {
+    let id: String
+    let date: Date
+    let width: Int
+    let height: Int
+    var revision = UUID()
+    var movie: MovieReference?
+
+    init(image: CGImage, date: Date = Date(), id: String = UUID().uuidString) {
+        self.id = id
+        self.date = date
+        width = image.width
+        height = image.height
+    }
+
+    init(movie: MovieReference, width: Int, height: Int, date: Date) {
+        id = UUID().uuidString
+        self.date = date
+        self.width = width
+        self.height = height
+        self.movie = movie
+    }
+
+    static func readMovie(at url: URL, date: Date) async throws -> Self {
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw MovieError.empty }
+        let size = try await track.load(.naturalSize)
+        let duration = try await asset.load(.duration).seconds
+        guard duration.isFinite, duration > 0, size.width > 0, size.height > 0 else { throw MovieError.empty }
+        return Self(movie: MovieReference(url: url, duration: duration), width: Int(size.width), height: Int(size.height), date: date)
+    }
+}
+
+private struct StoredColor: Codable {
+    let red, green, blue, alpha: CGFloat
+
+    init(_ color: CGColor) throws {
+        guard let rgb = NSColor(cgColor: color)?.usingColorSpace(.extendedSRGB) else { throw KatchikError.image }
+        (red, green, blue, alpha) = (rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent)
+    }
+
+    var color: CGColor {
+        CGColor(colorSpace: CGColorSpace(name: CGColorSpace.extendedSRGB)!, components: [red, green, blue, alpha])!
+    }
+}
+
+private enum StoredAnnotation: Codable {
+    case outline(DrawingTool, CGRect, StoredColor, CGFloat)
+    case text(String, CGPoint, StoredColor, CGFloat)
+    case formattedText(String, CGPoint, StoredColor, TextFormat)
+
+    init(_ item: Annotation) throws {
+        switch item {
+        case let .outline(tool, rect, color, width): self = try .outline(tool, rect, StoredColor(color), width)
+        case let .text(value, point, color, format): self = try .formattedText(value, point, StoredColor(color), format)
+        }
+    }
+
+    var annotation: Annotation {
+        switch self {
+        case let .outline(tool, rect, color, width): return .outline(tool, rect, color.color, width)
+        case let .text(value, point, color, size): return .text(value, point, color.color, size)
+        case let .formattedText(value, point, color, format): return .text(value, point, color.color, format)
+        }
+    }
+}
+
+extension Annotation: Codable {
+    init(from decoder: Decoder) throws { self = try StoredAnnotation(from: decoder).annotation }
+    func encode(to encoder: Encoder) throws { try StoredAnnotation(self).encode(to: encoder) }
+}
+
+private struct StoredEdits: Codable {
+    var annotations: [Annotation] = []
+    var undoStack: [AnnotationEdit]?
+    var redoStack: [AnnotationEdit]?
+    // Older files kept the removed annotations in the order they were undone.
+    var undone: [Annotation]?
+
+    func document(image: CGImage) -> ImageDocument {
+        let legacy = undone ?? []
+        let redo = redoStack ?? legacy.enumerated().map {
+            AnnotationEdit(index: annotations.count + legacy.count - 1 - $0.offset, before: nil, after: $0.element)
+        }
+        return ImageDocument(image, annotations: annotations, undoStack: undoStack, redoStack: redo)
+    }
+
+    private static func data(in folder: URL) throws -> Data? {
+        do {
+            return try Data(contentsOf: folder.appendingPathComponent("edits.json"))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return nil
+        }
+    }
+
+    static func read(from folder: URL) throws -> Self {
+        try data(in: folder).map { try JSONDecoder().decode(Self.self, from: $0) } ?? Self()
+    }
+
+    static func visibleAnnotations(in folder: URL) throws -> [Annotation] {
+        struct Layers: Decodable { let annotations: [Annotation] }
+        return try data(in: folder).map { try JSONDecoder().decode(Layers.self, from: $0).annotations } ?? []
+    }
+}
+
+private func readImage(in folder: URL) throws -> CGImage {
+    let url = folder.appendingPathComponent("original.png")
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw KatchikError.image }
+    return image
+}
+
+private actor HistoryPreviews {
+    private let cache = NSCache<NSString, CGImage>()
+
+    init() { cache.totalCostLimit = 16 * 1024 * 1024 }
+
+    func image(for record: CaptureRecord, in folder: URL) throws -> CGImage {
+        try Task.checkCancellation()
+        let key = "\(record.id)-\(record.revision)" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: 360,
+                                        kCGImageSourceShouldCacheImmediately: true]
+        let filename = record.movie == nil ? "original.png" : "preview.png"
+        guard let source = CGImageSourceCreateWithURL(folder.appendingPathComponent(filename) as CFURL, nil),
+              let small = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { throw KatchikError.image }
+        let annotations = record.movie == nil ? try StoredEdits.visibleAnnotations(in: folder) : []
+        var image = small
+        if !annotations.isEmpty {
+            let ctx = try imageContext(width: small.width, height: small.height, colorSpace: small.colorSpace)
+            ctx.draw(small, in: CGRect(x: 0, y: 0, width: small.width, height: small.height))
+            ctx.scaleBy(x: CGFloat(small.width) / CGFloat(record.width), y: CGFloat(small.height) / CGFloat(record.height))
+            for item in annotations { item.draw(in: ctx) }
+            guard let rendered = ctx.makeImage() else { throw KatchikError.image }
+            image = rendered
+        }
+        cache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+        return image
+    }
+}
+
+@MainActor final class CaptureHistory: ObservableObject {
+    @Published private(set) var entries: [CaptureRecord] = []
+    @Published private(set) var loadNotice: String?
+    private let root: URL
+    private let previews = HistoryPreviews()
+    private var loaded = false
+
+    init(directory: URL = URL.applicationSupportDirectory.appending(path: "fr.lumafr.declic/Captures")) {
+        root = directory
+    }
+
+    func load() throws {
+        guard !loaded else { return }
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let folders = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey],
+                                                 options: .skipsHiddenFiles)
+        var records: [CaptureRecord] = []
+        var unreadable = 0
+        for folder in folders where try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
+            do {
+                let record = try Self.metadata(in: folder)
+                guard record.id == folder.lastPathComponent, record.width > 0, record.height > 0
+                else { throw KatchikError.image }
+                records.append(record)
+            } catch { unreadable += 1 }
+        }
+        entries = records.sorted(by: Self.newestFirst)
+        loadNotice = unreadable > 0 ? "Éléments illisibles dans l’historique (\(unreadable))." : nil
+        loaded = true
+    }
+
+    nonisolated private static func metadata(in folder: URL) throws -> CaptureRecord {
+        try JSONDecoder().decode(CaptureRecord.self, from: Data(contentsOf: folder.appendingPathComponent("capture.json")))
+    }
+
+    nonisolated private static func newestFirst(_ a: CaptureRecord, _ b: CaptureRecord) -> Bool {
+        a.date == b.date ? a.id > b.id : a.date > b.date
+    }
+
+    func recent(including current: CaptureRecord) -> [CaptureRecord] {
+        let latest = Array(entries.prefix(12))
+        if latest.contains(where: { $0.id == current.id }) { return latest }
+        // Keep the current capture visible while it is being archived or when browsing an older one.
+        let active = entries.first { $0.id == current.id } ?? current
+        return (Array(latest.prefix(11)) + [active]).sorted(by: Self.newestFirst)
+    }
+
+    // Publish a complete entry with a single rename. A partial write is never visible to the gallery.
+    nonisolated private static func write(_ record: CaptureRecord, png: Data?, into root: URL) throws {
+        let fm = FileManager.default
+        let stage = root.appendingPathComponent(".\(UUID().uuidString)")
+        try fm.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { if fm.fileExists(atPath: stage.path) { try? fm.removeItem(at: stage) } }
+        if let png {
+            try png.write(to: stage.appendingPathComponent(record.movie == nil ? "original.png" : "preview.png"))
+        }
+        try JSONEncoder().encode(record).write(to: stage.appendingPathComponent("capture.json"))
+        try fm.moveItem(at: stage, to: root.appendingPathComponent(record.id))
+    }
+
+    private func include(_ record: CaptureRecord) {
+        if entries.contains(where: { $0.id == record.id }) { return }
+        let index = entries.firstIndex { Self.newestFirst(record, $0) } ?? entries.endIndex
+        entries.insert(record, at: index)
+    }
+
+    func archive(_ record: CaptureRecord, document: ImageDocument, png: Data? = nil) async throws {
+        try load()
+        let image = document.original
+        let root = self.root
+        try await Task.detached(priority: .userInitiated) {
+            try Self.write(record, png: png ?? ImageOutput.encoded(image), into: root)
+        }.value
+        include(record)
+        // The editor can already be in use while a large original is being written.
+        if document.canUndo || document.canRedo { try saveEdits(document, for: record) }
+    }
+
+    @discardableResult func archiveMovie(at url: URL, date: Date) async throws -> CaptureRecord {
+        let record = try await CaptureRecord.readMovie(at: url, date: date)
+        try await archiveMovie(record, at: url)
+        return record
+    }
+
+    func archiveMovie(_ record: CaptureRecord, at url: URL) async throws {
+        try load()
+        let root = self.root
+        try await Task.detached(priority: .utility) {
+            let asset = AVURLAsset(url: url)
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.maximumSize = CGSize(width: 360, height: 360)
+            generator.appliesPreferredTrackTransform = true
+            let poster = try? await generator.image(at: .zero).image
+            let png = poster.flatMap { try? ImageOutput.encoded($0) }
+            try Self.write(record, png: png, into: root)
+        }.value
+        include(record)
+    }
+
+    func saveEdits(_ document: ImageDocument, for record: CaptureRecord) throws {
+        guard let i = entries.firstIndex(where: { $0.id == record.id }) else { return }
+        let state = StoredEdits(annotations: document.annotations, undoStack: document.undoStack, redoStack: document.redoStack)
+        let url = root.appendingPathComponent(record.id).appendingPathComponent("edits.json")
+        try JSONEncoder().encode(state).write(to: url, options: .atomic)
+        entries[i].revision = UUID()
+    }
+
+    func document(for record: CaptureRecord) throws -> ImageDocument {
+        guard record.movie == nil else { throw KatchikError.image }
+        let folder = root.appendingPathComponent(record.id)
+        let edits = try StoredEdits.read(from: folder)
+        return try edits.document(image: readImage(in: folder))
+    }
+
+    func thumbnail(for record: CaptureRecord) async throws -> CGImage {
+        try await previews.image(for: record, in: root.appendingPathComponent(record.id))
+    }
+
+    @discardableResult func importPNG(at url: URL) async throws -> CaptureRecord {
+        try load()
+        let root = self.root
+        let record = try await Task.detached(priority: .userInitiated) {
+            let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
+            guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+                  CGImageSourceGetType(source) == UTType.png.identifier as CFString,
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw KatchikError.image }
+            let id = "png-" + SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            let date = try url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+            let record = CaptureRecord(image: image, date: date.creationDate ?? date.contentModificationDate ?? Date(), id: id)
+            let folder = root.appendingPathComponent(id)
+            if FileManager.default.fileExists(atPath: folder.path) { return try Self.metadata(in: folder) }
+            do { try Self.write(record, png: bytes, into: root) }
+            catch {
+                // Another import of the same PNG may have completed the rename first.
+                if let existing = try? Self.metadata(in: folder), existing.id == id { return existing }
+                throw error
+            }
+            return record
+        }.value
+        include(record)
+        return record
+    }
+
+    func moveToTrash(_ record: CaptureRecord) throws {
+        try FileManager.default.trashItem(at: root.appendingPathComponent(record.id), resultingItemURL: nil)
+        entries.removeAll { $0.id == record.id }
+    }
+}

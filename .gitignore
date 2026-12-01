@@ -1,0 +1,14 @@
+.build/
+.swiftpm/
+.DS_Store
+DerivedData/
+*.app/
+*.dSYM/
+*.xcarchive/
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.mobileprovision
+/revues/
