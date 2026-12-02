@@ -80,6 +80,54 @@ private struct ThumbnailHover: NSViewRepresentable {
     func updateNSView(_ view: TrackingView, context: Context) { view.changed = changed }
 }
 
+private struct ThumbnailActions: ViewModifier {
+    let entry: CaptureRecord
+    var available = true
+    let togglePin: (CaptureRecord) -> Void
+    let remove: (CaptureRecord) -> Void
+    @State private var hovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityActions {
+                if available {
+                    Button(entry.pinTitle) { togglePin(entry) }
+                    Button(entry.removalTitle, role: .destructive) { remove(entry) }
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if available && (hovered || entry.isPinned) {
+                    cornerButton(entry.pinTitle, symbol: entry.isPinned ? "pin.fill" : "pin") { togglePin(entry) }
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if available && hovered {
+                    cornerButton(entry.removalTitle, symbol: "xmark") { remove(entry) }
+                }
+            }
+            .background {
+                ThumbnailHover { hovered = $0 }.accessibilityHidden(true)
+            }
+            .onDisappear { hovered = false }
+    }
+
+    private func cornerButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                .frame(width: 19, height: 19)
+                .background(.black.opacity(0.78), in: Circle())
+                .overlay { Circle().strokeBorder(.white.opacity(0.35)) }
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+        .padding(1)
+    }
+}
+
 struct RecentCaptures: View {
     static let height: CGFloat = 117
     @ObservedObject var history: CaptureHistory
@@ -90,20 +138,15 @@ struct RecentCaptures: View {
     let remove: (CaptureRecord) -> Void
     let showHome: () -> Void
     let showAll: () -> Void
-    @State private var hoveredID: String?
 
     var body: some View {
         let records = history.recent(including: current)
         let archived = history.entries.contains { $0.id == current.id }
         let minute: (CaptureRecord) -> Date = { Calendar.current.dateInterval(of: .minute, for: $0.date)?.start ?? $0.date }
         let counts = Dictionary(grouping: records, by: minute).mapValues(\.count)
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
                 Text("Captures récentes").font(.subheadline.weight(.semibold))
-                Spacer()
-                HomeButton(action: showHome)
-                    .buttonStyle(.plain).font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color(nsColor: AppPalette.accent))
                 Button(action: showAll) {
                     HStack(spacing: 4) {
                         Text("Tout voir")
@@ -114,7 +157,12 @@ struct RecentCaptures: View {
                     .padding(.horizontal, 4).frame(minHeight: 21)
                 }
                 .buttonStyle(.plain)
-                    .accessibilityLabel("Voir tout l’historique")
+                .accessibilityLabel("Voir tout l’historique")
+                .help("Ouvrir l’historique des captures (⌘Y)")
+                Spacer()
+                HomeButton(action: showHome)
+                    .buttonStyle(HeaderButtonStyle())
+                    .controlSize(.small)
             }
             ScrollViewReader { reader in
                 ScrollView(.horizontal) {
@@ -139,7 +187,6 @@ struct RecentCaptures: View {
 
     private func tile(_ entry: CaptureRecord, pending: Bool, showsSeconds: Bool) -> some View {
         let selected = entry.id == current.id
-        let hovered = hoveredID == entry.id
         return Button {
             if !selected { open(entry) }
         } label: {
@@ -164,45 +211,13 @@ struct RecentCaptures: View {
         .help(captureLabel(entry))
         .accessibilityLabel(captureLabel(entry))
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .overlay(alignment: .topLeading) {
-            if !pending && (hovered || entry.isPinned) {
-                cornerButton(entry.pinTitle, symbol: entry.isPinned ? "pin.fill" : "pin") { togglePin(entry) }
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            if !pending && hovered {
-                cornerButton(entry.removalTitle, symbol: "xmark") { remove(entry) }
-            }
-        }
-        .background {
-            ThumbnailHover { inside in
-                if inside { hoveredID = entry.id }
-                else if hoveredID == entry.id { hoveredID = nil }
-            }
-            .accessibilityHidden(true)
-        }
+        .modifier(ThumbnailActions(entry: entry, available: !pending, togglePin: togglePin, remove: remove))
         .contextMenu {
             if !pending {
                 Button(entry.pinTitle) { togglePin(entry) }
                 Button(entry.removalTitle, role: .destructive) { remove(entry) }
             }
         }
-    }
-
-    private func cornerButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
-                .frame(width: 19, height: 19)
-                .background(.black.opacity(0.78), in: Circle())
-                .overlay { Circle().strokeBorder(.white.opacity(0.35)) }
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(title)
-        .accessibilityLabel(title)
-        .padding(1)
     }
 }
 
@@ -376,7 +391,7 @@ struct HistoryGallery: View {
                 }
                 .lineLimit(1).minimumScaleFactor(0.85)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 10).padding(.trailing, 38).padding(.vertical, 8)
+                .padding(.horizontal, 10).padding(.vertical, 8)
             }
             .background(Color(nsColor: AppPalette.surface))
             .clipShape(card)
@@ -389,24 +404,7 @@ struct HistoryGallery: View {
         .accessibilityLabel(captureLabel(entry))
         .accessibilityAddTraits(focused ? .isSelected : [])
         .help(entry.movie == nil ? "Ouvrir la capture dans l’éditeur" : "Lire et découper la vidéo dans Katchik")
-        .overlay(alignment: .bottomTrailing) {
-            Menu {
-                actions(for: entry)
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(Color(nsColor: AppPalette.secondary))
-                    .frame(width: 28, height: 26)
-                    .background(Color(nsColor: AppPalette.paper), in: RoundedRectangle(cornerRadius: 7))
-                    .contentShape(Rectangle())
-            }
-            .menuStyle(.button).buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Actions de la capture")
-            .accessibilityLabel("Actions · \(captureLabel(entry))")
-            .padding(.trailing, 7).padding(.bottom, 9)
-        }
+        .modifier(ThumbnailActions(entry: entry, togglePin: togglePin, remove: remove))
         .contextMenu { actions(for: entry) }
         .id(entry.id)
     }

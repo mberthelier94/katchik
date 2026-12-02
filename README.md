@@ -54,11 +54,11 @@ Dans **Découper**, gardez un extrait ou retirez un passage au milieu de la vid�
 
 ## Retrouver ses captures
 
-Le bandeau **Captures récentes**, au bas de l’éditeur, affiche jusqu’à douze vignettes, dont celle de la capture ouverte. Survolez une vignette pour afficher l’épingle en haut à gauche et la croix de suppression en haut à droite. L’épingle reste visible sur les captures épinglées. La galerie complète permet de rouvrir une photo avec ses annotations ou de reprendre une vidéo.
+Le bandeau **Captures récentes**, au bas de l’éditeur, affiche jusqu’à douze vignettes, dont celle de la capture ouverte. **Tout voir**, à côté du titre du bandeau, ouvre la galerie complète. Le bouton **Accueil**, à droite, ramène au choix du type de capture.
 
 Un clic sur l’icône de Katchik dans la barre des menus donne accès à **Accueil**, puis à **Historique des captures…**. Le bouton **Accueil** de la galerie, de l’éditeur et des réglages permet de choisir une nouvelle capture. Le raccourci **⌘N** ouvre aussi l’accueil depuis Katchik.
 
-Dans **Tout voir**, le bouton **…** et le clic droit donnent accès aux actions de chaque vignette. **Afficher dans le Finder** sélectionne le PNG original archivé ou le fichier vidéo. **Épingler** place la capture dans la section **Épinglées**, en haut de la galerie. Les épingles sont conservées au redémarrage.
+Dans la galerie comme dans le bandeau, survolez une vignette pour afficher l’épingle en haut à gauche et la croix de suppression en haut à droite. L’épingle pleine reste visible sur les captures épinglées. Elles se retrouvent dans la section **Épinglées** en haut de la galerie. Un clic droit dans la galerie permet aussi de copier la capture ou de l’afficher dans le Finder.
 
 La croix et la commande **Placer dans la corbeille** déplacent la photo archivée ou le fichier vidéo dans la corbeille du Mac. Vous pouvez les y récupérer depuis le Finder.
 

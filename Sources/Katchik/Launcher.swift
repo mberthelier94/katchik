@@ -20,6 +20,7 @@ struct HomeButton: View {
 
 struct HeaderButtonStyle: ButtonStyle {
     var prominent = false
+    @Environment(\.controlSize) private var controlSize
     @State private var hovered = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -29,7 +30,7 @@ struct HeaderButtonStyle: ButtonStyle {
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(ink)
             .padding(.horizontal, 10)
-            .frame(minWidth: 32, minHeight: 32)
+            .frame(minWidth: 32, minHeight: controlSize == .small ? 25 : 32)
             .background {
                 shape.fill(prominent ? Color(nsColor: AppPalette.primary) : Color.clear)
                 shape.fill(ink.opacity(configuration.isPressed ? 0.14 : hovered ? 0.07 : 0))
