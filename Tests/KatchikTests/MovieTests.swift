@@ -316,6 +316,41 @@ extension MovieTests {
         await model.loadTiming()
     }
 
+    @MainActor func testWideCutThumbnailsLeaveControlsAboveAndBelowClickable() throws {
+        _ = NSApplication.shared
+        let context = try imageContext(width: 108, height: 62, colorSpace: nil)
+        let thumbnail = try XCTUnwrap(context.makeImage())
+        let modes = Picker("Découpe", selection: .constant(MovieCutMode.keep)) {
+            ForEach(MovieCutMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }.labelsHidden().pickerStyle(.segmented).fixedSize()
+        let host = NSHostingView(rootView: VStack(alignment: .leading, spacing: 8) {
+            modes
+            MovieCutThumbnails(frames: Array(repeating: thumbnail, count: 8))
+            modes
+        })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1728, height: 140),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        host.sizingOptions = []
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+
+        func segments(in view: NSView) -> [NSSegmentedControl] {
+            if let control = view as? NSSegmentedControl { return [control] }
+            return view.subviews.flatMap(segments)
+        }
+        let controls = segments(in: host)
+        XCTAssertEqual(controls.count, 2)
+        for control in controls {
+            for fraction: CGFloat in [0.25, 0.75] {
+                let center = NSPoint(x: control.bounds.width * fraction, y: control.bounds.midY)
+                let hit = try XCTUnwrap(host.hitTest(control.convert(center, to: host.superview)))
+                XCTAssertTrue(hit === control || hit.isDescendant(of: control))
+            }
+        }
+    }
+
     func testKeptRangesForExtractAndMiddleCut() throws {
         let duration = CMTime(value: 10, timescale: 1)
         let frame = 1.0 / 30

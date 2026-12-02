@@ -46,7 +46,8 @@ func movieEditTime(_ seconds: TimeInterval) -> String {
         }
     }
 
-    var canSave: Bool { trimming && ready && !exporting && cut.isValid(duration: duration, frame: frame) }
+    var hasValidCut: Bool { cut.isValid(duration: duration, frame: frame) }
+    var canSave: Bool { trimming && ready && !exporting && hasValidCut }
 
     func loadTiming() async {
         guard let track = try? await asset.loadTracks(withMediaType: .video).first else { return }
@@ -208,6 +209,27 @@ private struct MovieTrimHandle: View {
     }
 }
 
+struct MovieCutThumbnails: View {
+    let frames: [CGImage?]
+
+    var body: some View {
+        HStack(spacing: 1) {
+            ForEach(frames.indices, id: \.self) { i in
+                Color(nsColor: AppPalette.toolWell).overlay {
+                    if let frame = frames[i] {
+                        Image(decorative: frame, scale: 1).resizable().scaledToFill()
+                    }
+                }.clipped()
+            }
+        }
+        .frame(height: 38)
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+        // The clipped parts of wide thumbnails can overlap the controls above and below the timeline.
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct MovieCutTimeline: View {
     @ObservedObject var model: MoviePlayback
     @State private var frames = [CGImage?](repeating: nil, count: 8)
@@ -219,16 +241,7 @@ private struct MovieCutTimeline: View {
             let start = width * model.cut.start / model.duration
             let end = width * model.cut.end / model.duration
             ZStack(alignment: .leading) {
-                HStack(spacing: 1) {
-                    ForEach(frames.indices, id: \.self) { i in
-                        Color(nsColor: AppPalette.toolWell).overlay {
-                            if let frame = frames[i] {
-                                Image(decorative: frame, scale: 1).resizable().scaledToFill()
-                            }
-                        }.clipped()
-                    }
-                }
-                .frame(width: width, height: 38).clipShape(RoundedRectangle(cornerRadius: 4)).offset(x: inset)
+                MovieCutThumbnails(frames: frames).frame(width: width).offset(x: inset)
                 if model.cut.mode == .keep {
                     Rectangle().fill(.black.opacity(0.58)).frame(width: start, height: 38).offset(x: inset)
                     Rectangle().fill(.black.opacity(0.58)).frame(width: width - end, height: 38).offset(x: inset + end)
@@ -295,9 +308,14 @@ private struct MovieEditorContent: View {
                         Picker("Découpe", selection: Binding(get: { model.cut.mode }, set: model.choose)) {
                             ForEach(MovieCutMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                         }.labelsHidden().pickerStyle(.segmented).fixedSize().disabled(model.exporting)
+                        if !model.hasValidCut {
+                            Text(model.cut.mode == .keep ? "Déplacez une poignée pour choisir l’extrait à garder."
+                                                         : "Déplacez une poignée pour choisir le passage à retirer.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         Spacer()
                         Text("Durée finale  \(movieEditTime(model.cut.outputDuration(model.duration)))")
-                            .font(.caption.monospacedDigit())
+                            .font(.caption.monospacedDigit()).fixedSize()
                     }
                     MovieCutTimeline(model: model).disabled(model.exporting)
                     HStack(spacing: 8) {

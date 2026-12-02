@@ -56,7 +56,7 @@ La roue dentée de l’accueil, le menu **Réglages…** et **⌘,** ouvrent les
 
 Pendant la prise, cliquez sur l’icône de Katchik dans la barre des menus, puis sur **Mettre la vidéo en pause**. Le chronomètre se fige et la capture de l’écran et du son s’interrompt. **Reprendre la vidéo** continue dans le même fichier. **Arrêter la vidéo** fonctionne aussi pendant une pause.
 
-Dans **Découper**, gardez un extrait ou retirez un passage au milieu de la vidéo. Prévisualisez le résultat et enregistrez une nouvelle copie. L’original reste dans Téléchargements et dans l’historique.
+Dans **Découper**, déplacez une ou deux poignées pour délimiter le passage. **Garder l’extrait** conserve ce qui se trouve entre les poignées. **Retirer le passage** conserve ce qui se trouve en dehors. La durée finale se met à jour à chaque changement. **Aperçu** lit le résultat. **Enregistrer une copie** ajoute la vidéo découpée à Téléchargements et à l’historique, à côté de l’original.
 
 ## Retrouver ses captures
 
