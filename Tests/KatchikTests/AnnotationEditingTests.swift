@@ -33,10 +33,22 @@ import XCTest
         for point in points { mouse(.leftMouseDragged, point) }
         mouse(.leftMouseUp, end)
     }
+
+    func press(_ characters: String, keyCode: UInt16) {
+        let window = editor.window!
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                     windowNumber: window.windowNumber, context: nil, characters: characters,
+                                     charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode)!
+        window.sendEvent(event)
+    }
 }
 
 final class AnnotationEditingTests: XCTestCase {
     private let red = CGColor(srgbRed: 0.9, green: 0, blue: 0, alpha: 1)
+
+    @MainActor private func toolbarButtons(in view: NSView) -> [ToolbarButton] {
+        view.subviews.compactMap { $0 as? ToolbarButton } + view.subviews.flatMap { toolbarButtons(in: $0) }
+    }
 
     @MainActor func testTypingAfterAStepCreatesAnEditableCaptionBesideIt() throws {
         _ = NSApplication.shared
@@ -44,17 +56,11 @@ final class AnnotationEditingTests: XCTestCase {
         defer { editor.close() }
         let driver = CanvasDriver(editor: editor)
         let canvas = driver.canvas
-        let window = try XCTUnwrap(editor.window)
-        func key(_ value: String, _ code: UInt16) -> NSEvent {
-            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                             windowNumber: window.windowNumber, context: nil, characters: value,
-                             charactersIgnoringModifiers: value, isARepeat: false, keyCode: code)!
-        }
         canvas.select(.step)
         driver.click(CGPoint(x: 120, y: 200))
         XCTAssertEqual(canvas.document.annotations.map(\.tool), [.step])
         XCTAssertTrue(canvas.subviews.compactMap { $0 as? NSTextField }.isEmpty)
-        canvas.keyDown(with: key("v", 9))
+        driver.press("v", keyCode: 9)
         let field = try XCTUnwrap(canvas.subviews.compactMap { $0 as? NSTextField }.first)
         XCTAssertEqual(field.currentEditor()?.string ?? field.stringValue, "v")
         if let text = field.currentEditor() { text.string = "vérifier" } else { field.stringValue = "vérifier" }
@@ -67,16 +73,57 @@ final class AnnotationEditingTests: XCTestCase {
         XCTAssertEqual(canvas.tool, .step)
 
         driver.click(CGPoint(x: 630, y: 210))
-        canvas.keyDown(with: key("é", 19))
+        driver.press("é", keyCode: 19)
         let edgeField = try XCTUnwrap(canvas.subviews.compactMap { $0 as? NSTextField }.first)
         XCTAssertEqual(edgeField.currentEditor()?.string ?? edgeField.stringValue, "é")
         XCTAssertEqual(edgeField.alignment, .right)
         canvas.finishText()
         XCTAssertLessThan(canvas.document.annotations[3].bounds.maxX, canvas.document.annotations[2].bounds.minX)
         driver.click(CGPoint(x: 180, y: 80))
-        canvas.keyDown(with: key("a", 0))
+        driver.press("a", keyCode: 0)
         canvas.cancelOperation(nil)
         XCTAssertEqual(canvas.document.annotations.map(\.tool), [.step, .text, .step, .text, .step])
+    }
+
+    @MainActor func testTypingOnASelectedStepSwitchesToTextAndCaptionsThatStep() throws {
+        _ = NSApplication.shared
+        let first = Annotation.step(CGPoint(x: 120, y: 300), red, 30)
+        let target = CGPoint(x: 620, y: 100)
+        let second = Annotation.step(target, red, 36)
+        let document = ImageDocument(try image(), annotations: [first, second])
+        let editor = Editor(document: document, recent: nil, pasteboard: .general, downloads: { .temporaryDirectory })
+        defer { editor.close() }
+        let driver = CanvasDriver(editor: editor)
+        let root = try XCTUnwrap(editor.window?.contentView)
+        let inspector = try XCTUnwrap(root.subviews.compactMap { $0 as? TextInspector }.first)
+        let buttons = toolbarButtons(in: root)
+        let selectButton = try XCTUnwrap(buttons.first { $0.title == DrawingTool.selection.title })
+        let textButton = try XCTUnwrap(buttons.first { $0.title == DrawingTool.text.title })
+
+        selectButton.performClick(nil)
+        driver.click(target)
+        XCTAssertEqual(driver.canvas.selectedIndex, 1)
+        XCTAssertTrue(inspector.isHidden)
+        driver.press("v", keyCode: 9)
+        XCTAssertEqual(driver.canvas.tool, .text)
+        XCTAssertEqual(textButton.state, .on)
+        XCTAssertEqual(selectButton.state, .off)
+        XCTAssertFalse(inspector.isHidden)
+        let field = try XCTUnwrap(driver.canvas.subviews.compactMap { $0 as? NSTextField }.first)
+        XCTAssertTrue(editor.window?.firstResponder === field.currentEditor())
+        XCTAssertEqual(field.currentEditor()?.string, "v")
+        driver.press("u", keyCode: 32)
+        driver.press("\r", keyCode: 36)
+
+        XCTAssertEqual(document.annotations.count, 3)
+        let caption = try XCTUnwrap(document.annotations.last)
+        guard case let .text(value, _, _, _) = caption else { return XCTFail("Légende attendue") }
+        XCTAssertEqual(value, "vu")
+        XCTAssertLessThan(caption.bounds.maxX, second.bounds.minX)
+        XCTAssertEqual(caption.bounds.midY, target.y, accuracy: 1)
+        XCTAssertEqual(driver.canvas.tool, .text)
+        editor.undo(nil)
+        XCTAssertEqual(document.annotations, [first, second])
     }
 
     private func image() throws -> CGImage {
@@ -224,10 +271,7 @@ final class AnnotationEditingTests: XCTestCase {
         let root = try XCTUnwrap(editor.window?.contentView)
         let inspector = try XCTUnwrap(root.subviews.compactMap { $0 as? TextInspector }.first)
         let driver = CanvasDriver(editor: editor)
-        func buttons(in view: NSView) -> [ToolbarButton] {
-            view.subviews.compactMap { $0 as? ToolbarButton } + view.subviews.flatMap { buttons(in: $0) }
-        }
-        let controls = buttons(in: root)
+        let controls = toolbarButtons(in: root)
         let copy = try XCTUnwrap(controls.first { $0.title == "Copier" })
         let rectangle = try XCTUnwrap(controls.first { $0.title == "Rectangle" })
         root.layoutSubtreeIfNeeded()
@@ -271,9 +315,6 @@ final class AnnotationEditingTests: XCTestCase {
         let driver = CanvasDriver(editor: editor)
         let doc = driver.canvas.document
         let root = try XCTUnwrap(editor.window?.contentView)
-        func toolbarButtons(in view: NSView) -> [ToolbarButton] {
-            view.subviews.compactMap { $0 as? ToolbarButton } + view.subviews.flatMap { toolbarButtons(in: $0) }
-        }
         let controls = toolbarButtons(in: root)
         func choose(_ tool: DrawingTool) throws {
             try XCTUnwrap(controls.first { $0.title == tool.title }).performClick(nil)

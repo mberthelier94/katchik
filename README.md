@@ -42,6 +42,8 @@ Sur l’**Accueil**, cliquez sur le raccourci d’une action pour le modifier.
 
 Cliquez avec **Étape** pour poser un numéro cerclé. Tapez aussitôt pour écrire une légende à côté du numéro, puis validez avec **Entrée**. Un autre clic pose le numéro suivant. Chaque image commence à 1. Les numéros se suivent automatiquement après la suppression d’une étape.
 
+Pour légender une étape déjà posée, cliquez sur son numéro avec **Sélection** et commencez à écrire. L’éditeur active **Texte** dès la première lettre.
+
 Sélectionnez une annotation pour la déplacer, la redimensionner ou la supprimer. Les poignées d’une flèche permettent d’ajuster ses deux extrémités.
 
 **Copier** place l’image annotée dans le presse-papiers. **Enregistrer** crée un PNG dans Téléchargements.

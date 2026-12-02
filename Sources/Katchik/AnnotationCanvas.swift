@@ -360,7 +360,8 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 51 || event.keyCode == 117 { deleteSelection(); return }
         if event.keyCode == 53 { cancelOperation(nil); return }
-        if tool == .step, field == nil, drag == nil, let step = selectedAnnotation, step.tool == .step,
+        if tool == .selection || tool == .step,
+           field == nil, drag == nil, let step = selectedAnnotation, step.tool == .step,
            event.modifierFlags.intersection([.command, .control, .function]).isEmpty,
            event.specialKey == nil, let characters = event.characters,
            characters.rangeOfCharacter(from: .controlCharacters) == nil {
@@ -371,6 +372,7 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
             let onLeft = document.bounds.width - rightStart < min(110 / scale, leftEdge)
             let font = nextFormat.font()
             let top = min(document.bounds.height, box.midY + (font.ascender - font.descender) / 2)
+            if tool == .selection { tool = .text }
             selectedIndex = nil
             beginText(at: CGPoint(x: onLeft ? 0 : rightStart, y: top), rightEdge: onLeft ? leftEdge : nil)
             selectionChanged()
