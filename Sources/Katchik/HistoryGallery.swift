@@ -4,7 +4,6 @@ import SwiftUI
 private struct CaptureThumbnail: View {
     let history: CaptureHistory
     let entry: CaptureRecord
-    var selected = false
     var pendingImage: CGImage?
     var awaitingArchive = false
     @State private var bitmap: CGImage?
@@ -12,7 +11,7 @@ private struct CaptureThumbnail: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: AppPalette.surface))
+            Color.clear
             if let bitmap = pendingImage ?? bitmap {
                 Image(decorative: bitmap, scale: 1).resizable().interpolation(.high).scaledToFit()
                     .padding(3)
@@ -31,12 +30,6 @@ private struct CaptureThumbnail: View {
                 .background(.black.opacity(0.78), in: Capsule()).padding(5)
                 .accessibilityHidden(true)
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 7))
-        .overlay {
-            RoundedRectangle(cornerRadius: 7)
-                .strokeBorder(selected ? Color(nsColor: AppPalette.accent) : Color(nsColor: AppPalette.line),
-                              lineWidth: selected ? 2 : 1)
         }
         .task(id: "\(entry.id)-\(entry.revision)") {
             guard pendingImage == nil, !awaitingArchive else { return }
@@ -151,10 +144,17 @@ struct RecentCaptures: View {
             if !selected { open(entry) }
         } label: {
             VStack(alignment: .leading, spacing: 2) {
-                CaptureThumbnail(history: history, entry: entry, selected: selected,
+                CaptureThumbnail(history: history, entry: entry,
                                  pendingImage: pending ? original : nil, awaitingArchive: pending)
                     .id(pending)
                     .frame(width: 108, height: 56)
+                    .background(Color(nsColor: AppPalette.surface))
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 7)
+                            .strokeBorder(Color(nsColor: selected ? AppPalette.accent : AppPalette.line),
+                                          lineWidth: selected ? 2 : 1)
+                    }
                 Text(entry.date, format: showsSeconds ? .dateTime.hour().minute().second() : .dateTime.hour().minute())
                     .monospacedDigit().font(.caption2).foregroundStyle(.secondary)
             }
@@ -218,39 +218,89 @@ struct HistoryGallery: View {
     let showSettings: () -> Void
     var focusedCaptureID: String?
     var scrollRequest = UUID()
-    private let columns = [GridItem(.adaptive(minimum: 150, maximum: 240), spacing: 16, alignment: .top)]
+    private let columns = [GridItem(.adaptive(minimum: 156, maximum: 250), spacing: 14, alignment: .top)]
     private enum ScrollTarget: Hashable { case top }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                HomeButton(action: showHome)
-                Text(history.entries.count == 1 ? "1 capture" : "\(history.entries.count) captures")
-                    .font(.headline)
-                Spacer()
-                Button(action: importImages) { Label("Importer…", systemImage: "square.and.arrow.down") }
-                    .help("Ajouter des captures PNG existantes")
-                Button(action: showSettings) { Label("Réglages…", systemImage: "gearshape") }
-                    .help("Ouvrir les réglages de l’historique")
+            ViewThatFits(in: .horizontal) {
+                header(compact: false)
+                header(compact: true)
             }
-            .padding(.horizontal, 20).padding(.vertical, 12)
-            Divider()
+            .padding(.horizontal, 22).padding(.top, 6).padding(.bottom, 15)
+            Rectangle().fill(Color(nsColor: AppPalette.line)).frame(height: 1).padding(.horizontal, 22)
             if let notice = history.loadNotice {
-                Text(notice).foregroundStyle(.secondary).padding(8)
+                noticeLabel(notice)
             }
             if let notice = history.limitNotice {
-                Text(notice).foregroundStyle(.secondary).padding(8)
+                noticeLabel(notice)
             }
             if history.entries.isEmpty {
-                ContentUnavailableView("Aucune capture", systemImage: "photo.on.rectangle.angled",
-                                       description: Text("Vos prochaines captures apparaîtront ici."))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 7) {
+                    Image(systemName: "photo.on.rectangle.angled")
+                        .font(.system(size: 25, weight: .medium))
+                        .foregroundStyle(Color(nsColor: AppPalette.accent))
+                        .frame(width: 56, height: 56)
+                        .background(Color(nsColor: AppPalette.accentWash), in: RoundedRectangle(cornerRadius: 15))
+                        .padding(.bottom, 5).accessibilityHidden(true)
+                    Text("Aucune capture").font(.system(size: 19, weight: .bold, design: .rounded))
+                    Text("Vos prochaines captures apparaîtront ici.")
+                        .font(.callout).foregroundStyle(Color(nsColor: AppPalette.secondary))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 galleryGrid
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .foregroundStyle(Color(nsColor: AppPalette.text))
+        .background(Color(nsColor: AppPalette.paper))
+        .tint(Color(nsColor: AppPalette.accent))
         .environment(\.locale, Locale(identifier: "fr_FR"))
+    }
+
+    private func header(compact: Bool) -> some View {
+        HStack(spacing: 10) {
+            if !compact {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 23, weight: .medium))
+                    .foregroundStyle(Color(nsColor: AppPalette.accent))
+                    .frame(width: 46, height: 46)
+                    .background(Color(nsColor: AppPalette.accentWash), in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Historique")
+                    .font(.system(size: compact ? 24 : 28, weight: .bold, design: .rounded)).tracking(-0.7)
+                    .accessibilityAddTraits(.isHeader)
+                if !history.entries.isEmpty {
+                    Text(history.entries.count == 1 ? "1 capture" : "\(history.entries.count) captures")
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(Color(nsColor: AppPalette.secondary))
+                }
+            }
+            .fixedSize()
+            Spacer(minLength: 4)
+            HStack(spacing: 7) {
+                HomeButton(action: showHome).buttonStyle(HeaderButtonStyle(prominent: true))
+                Button(action: importImages) {
+                    if compact { Image(systemName: "square.and.arrow.down") }
+                    else { Label("Importer…", systemImage: "square.and.arrow.down") }
+                }
+                .accessibilityLabel("Importer des captures PNG")
+                .help("Importer des captures PNG")
+                Button(action: showSettings) { Image(systemName: "gearshape") }
+                    .accessibilityLabel("Réglages de l’historique")
+                    .help("Réglages de l’historique")
+            }
+            .buttonStyle(HeaderButtonStyle())
+            .fixedSize()
+        }
+    }
+
+    private func noticeLabel(_ notice: String) -> some View {
+        Label(notice, systemImage: "exclamationmark.circle")
+            .font(.callout).foregroundStyle(Color(nsColor: AppPalette.accent))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 22).padding(.top, 8)
     }
 
     private var galleryGrid: some View {
@@ -260,23 +310,23 @@ struct HistoryGallery: View {
         }
         return ScrollViewReader { reader in
             ScrollView {
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                     if !pinned.isEmpty {
                         Section {
                             ForEach(pinned) { entry in tile(entry) }
                         } header: {
-                            sectionTitle { Label("Épinglées", systemImage: "pin.fill") }
+                            sectionTitle("Épinglées", pinned: true)
                         }
                     }
                     ForEach(groups.keys.sorted(by: >), id: \.self) { day in
                         Section {
                             ForEach(groups[day] ?? []) { entry in tile(entry) }
                         } header: {
-                            sectionTitle { Text(dayTitle(day)) }
+                            sectionTitle(dayTitle(day))
                         }
                     }
                 }
-                .padding(20)
+                .padding(.horizontal, 22).padding(.top, 8).padding(.bottom, 20)
                 .id(ScrollTarget.top)
             }
             .onChange(of: scrollRequest, initial: true) { _, _ in
@@ -286,10 +336,14 @@ struct HistoryGallery: View {
         }
     }
 
-    private func sectionTitle<Title: View>(@ViewBuilder title: () -> Title) -> some View {
-        title().font(.title3.weight(.semibold))
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
-            .accessibilityAddTraits(.isHeader)
+    private func sectionTitle(_ title: String, pinned: Bool = false) -> some View {
+        HStack(spacing: 6) {
+            if pinned { Image(systemName: "pin.fill").font(.system(size: 12)).accessibilityHidden(true) }
+            Text(title).font(.system(size: 16, weight: .semibold, design: .rounded))
+        }
+        .foregroundStyle(Color(nsColor: pinned ? AppPalette.accent : AppPalette.text))
+        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+        .accessibilityAddTraits(.isHeader)
     }
 
     private func dayTitle(_ date: Date) -> String {
@@ -303,16 +357,33 @@ struct HistoryGallery: View {
         let dateFormat: Date.FormatStyle = entry.isPinned
             ? .dateTime.day().month(.abbreviated).hour().minute()
             : .dateTime.hour().minute().second()
+        let card = RoundedRectangle(cornerRadius: 12, style: .continuous)
         return Button { open(entry) } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                CaptureThumbnail(history: history, entry: entry, selected: focused).aspectRatio(1.65, contentMode: .fit)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(entry.date, format: dateFormat).font(.headline).monospacedDigit().lineLimit(1)
-                    Text("\(entry.width) × \(entry.height) px").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            VStack(alignment: .leading, spacing: 0) {
+                CaptureThumbnail(history: history, entry: entry)
+                    .aspectRatio(1.75, contentMode: .fit)
+                    .background(Color(nsColor: AppPalette.toolWell).opacity(0.65))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(entry.date, format: dateFormat)
+                        .font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                    HStack(spacing: 4) {
+                        Image(systemName: entry.movie == nil ? "photo" : "video")
+                            .foregroundStyle(Color(nsColor: AppPalette.accent))
+                        Text("\(entry.width) × \(entry.height) px")
+                    }
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Color(nsColor: AppPalette.secondary))
                 }
-                .padding(.trailing, 32)
+                .lineLimit(1).minimumScaleFactor(0.85)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 10).padding(.trailing, 38).padding(.vertical, 8)
             }
-            .contentShape(Rectangle())
+            .background(Color(nsColor: AppPalette.surface))
+            .clipShape(card)
+            .overlay {
+                card.strokeBorder(Color(nsColor: focused ? AppPalette.accent : AppPalette.line), lineWidth: focused ? 2 : 1)
+            }
+            .contentShape(card)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(captureLabel(entry))
@@ -322,14 +393,19 @@ struct HistoryGallery: View {
             Menu {
                 actions(for: entry)
             } label: {
-                Label("Actions de la capture", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Color(nsColor: AppPalette.secondary))
+                    .frame(width: 28, height: 26)
+                    .background(Color(nsColor: AppPalette.paper), in: RoundedRectangle(cornerRadius: 7))
+                    .contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button).buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
             .help("Actions de la capture")
             .accessibilityLabel("Actions · \(captureLabel(entry))")
-            .padding(.bottom, 4)
+            .padding(.trailing, 7).padding(.bottom, 9)
         }
         .contextMenu { actions(for: entry) }
         .id(entry.id)
@@ -354,6 +430,9 @@ final class HistoryWindow: NSWindowController {
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.title = "Historique · Katchik"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = AppPalette.paper
         window.contentMinSize = CGSize(width: 380, height: 270)
         window.isReleasedWhenClosed = false
         window.contentView = host

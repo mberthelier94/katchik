@@ -18,6 +18,28 @@ struct HomeButton: View {
     }
 }
 
+struct HeaderButtonStyle: ButtonStyle {
+    var prominent = false
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let ink = Color(nsColor: prominent ? AppPalette.onPrimary : AppPalette.text)
+        return configuration.label
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(ink)
+            .padding(.horizontal, 10)
+            .frame(minWidth: 32, minHeight: 32)
+            .background {
+                shape.fill(prominent ? Color(nsColor: AppPalette.primary) : Color.clear)
+                shape.fill(ink.opacity(configuration.isPressed ? 0.14 : hovered ? 0.07 : 0))
+                if !prominent { shape.strokeBorder(Color(nsColor: AppPalette.line)) }
+            }
+            .contentShape(shape)
+            .onHover { hovered = $0 }
+    }
+}
+
 @MainActor private final class LauncherState: ObservableObject {
     @Published var granted = false
     @Published var moviePhase = MoviePhase.idle
@@ -60,10 +82,8 @@ private struct LauncherContent: View {
                 Spacer()
                 Button(action: history) {
                     Label("Historique", systemImage: "clock.arrow.circlepath")
-                        .font(.system(size: 12, weight: .medium)).padding(.horizontal, 10).frame(height: 32)
-                        .background(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: AppPalette.line)))
                 }
-                .buttonStyle(LauncherButtonStyle(tint: ink))
+                .buttonStyle(HeaderButtonStyle())
                 .help("Ouvrir l’historique des captures (⌘Y)")
                 if CaptureAction.available.contains(.video) {
                     Button(action: movieOptions) {
