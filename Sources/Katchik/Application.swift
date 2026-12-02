@@ -1,7 +1,7 @@
 import AppKit
 import ScreenCaptureKit
 
-@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     private let shortcuts: GlobalShortcuts
     private let defaults: UserDefaults
     private lazy var moviePreferences = MoviePreferences(defaults: defaults)
@@ -9,7 +9,6 @@ import ScreenCaptureKit
     private var movieSession: MovieSession?
     private var movieTask: Task<Void, Never>?
     private var movieDisplay: CaptureDisplay?
-    private var lastMovie: URL?
     private var elapsedTimer: Timer?
     private var movieStartTime: TimeInterval = 0
     private var moviePhase = MoviePhase.idle {
@@ -26,7 +25,8 @@ import ScreenCaptureKit
     private var waitingToQuit = false
     private let selector = RegionSelector()
     private lazy var launcher = Launcher(shortcuts: shortcuts)
-    private var statusItem: NSStatusItem!
+    private var statusItem: NSStatusItem?
+    private var pendingStatusMenu: Task<Void, Never>?
     private var capturing = false
     private var selectionDisplays: [CaptureDisplay] = []
 
@@ -61,11 +61,14 @@ import ScreenCaptureKit
                 self.openScreenSettings()
             }
         }
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem = item
+        if let button = item.button {
+            button.target = self
+            button.action = #selector(statusItemPressed(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
         updateMovieIndicator()
-        let menu = NSMenu()
-        menu.delegate = self
-        statusItem.menu = menu
         showLauncher()
     }
 
@@ -88,6 +91,7 @@ import ScreenCaptureKit
 
     func applicationWillTerminate(_ notification: Notification) {
         if selector.isSelecting { selector.cancel() }
+        pendingStatusMenu?.cancel()
         elapsedTimer?.invalidate()
         shortcuts.stop()
     }
@@ -111,9 +115,41 @@ import ScreenCaptureKit
         if waitingToQuit, pendingArchives == 0, movieTask == nil { NSApp.reply(toApplicationShouldTerminate: true) }
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
+    @objc private func statusItemPressed(_ button: NSStatusBarButton) {
+        let awaitingSecondClick = pendingStatusMenu != nil
+        pendingStatusMenu?.cancel()
+        pendingStatusMenu = nil
+        guard let event = NSApp.currentEvent, event.type == .leftMouseUp, !event.modifierFlags.contains(.control) else {
+            showStatusMenu(from: button)
+            return
+        }
+        if event.clickCount >= 2 || awaitingSecondClick {
+            presentHistory(focusingLatest: true)
+            return
+        }
+        // Opening an AppKit menu starts mouse tracking and would consume the second click.
+        pendingStatusMenu = Task { [weak self, weak button] in
+            do { try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval)) }
+            catch { return }
+            guard let self, let button else { return }
+            self.pendingStatusMenu = nil
+            self.showStatusMenu(from: button)
+        }
+    }
+
+    private func showStatusMenu(from button: NSStatusBarButton) {
+        let menu = makeStatusMenu()
+        button.highlight(true)
+        defer { button.highlight(false) }
+        let y = button.isFlipped ? button.bounds.maxY : button.bounds.minY
+        menu.popUp(positioning: nil, at: NSPoint(x: button.bounds.minX, y: y), in: button)
+    }
+
+    func makeStatusMenu() -> NSMenu {
+        let menu = NSMenu()
         menu.autoenablesItems = false
+        menu.addItem(withTitle: "Historique des captures…", action: #selector(showHistory), keyEquivalent: "").target = self
+        menu.addItem(.separator())
         let actions = moviePhase == .idle ? CaptureAction.available : [.video, .annotate, .copy]
         for action in actions {
             let suffix = shortcuts.isActive(action) ? "    \(shortcuts.shortcut(for: action).display)" : ""
@@ -123,11 +159,7 @@ import ScreenCaptureKit
             item.tag = Int(action.rawValue)
             item.isEnabled = action == .video ? moviePhase != .saving : !capturing
         }
-        if let lastMovie, FileManager.default.fileExists(atPath: lastMovie.path) {
-            menu.addItem(withTitle: "Afficher la dernière vidéo dans le Finder", action: #selector(revealLastMovie), keyEquivalent: "").target = self
-        }
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Historique des captures…", action: #selector(showHistory), keyEquivalent: "").target = self
         if editor != nil {
             menu.addItem(withTitle: "Revoir la capture en cours", action: #selector(showLastEditor),
                          keyEquivalent: "").target = self
@@ -140,6 +172,7 @@ import ScreenCaptureKit
         menu.addItem(withTitle: "Raccourcis…", action: #selector(showLauncher), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quitter Katchik", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        return menu
     }
 
     private func updateMovieIndicator() {
@@ -155,7 +188,7 @@ import ScreenCaptureKit
         button.image = icon
         button.contentTintColor = filming ? .systemRed : nil
         button.imagePosition = filming ? .imageLeading : .imageOnly
-        button.toolTip = filming ? moviePhase.title : "Katchik"
+        button.toolTip = filming ? moviePhase.title : "Katchik · Double-cliquez pour voir la dernière capture"
         button.setAccessibilityLabel(filming ? "Katchik · " + moviePhase.title : "Katchik")
         statusItem.length = filming ? NSStatusItem.variableLength : NSStatusItem.squareLength
         button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
@@ -184,10 +217,6 @@ import ScreenCaptureKit
         let options = MovieSettingsWindow(preferences: moviePreferences, shortcut: shortcut) { [weak self] in self?.capture(.video) }
         movieSettingsWindow = options
         present(options)
-    }
-
-    @objc private func revealLastMovie() {
-        if let lastMovie { NSWorkspace.shared.activateFileViewerSelecting([lastMovie]) }
     }
 
     private func stopMovie() {
@@ -225,6 +254,8 @@ import ScreenCaptureKit
     private func capture(_ action: CaptureAction) {
         if action == .video, moviePhase != .idle { stopMovie(); return }
         guard !capturing, !waitingToQuit, CaptureAction.available.contains(action) else { return }
+        pendingStatusMenu?.cancel()
+        pendingStatusMenu = nil
         capturing = true
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
             capturing = false
@@ -328,7 +359,6 @@ import ScreenCaptureKit
                 let url = try await session.record()
                 restore(true)
                 moviePhase = .saving
-                lastMovie = url
                 do { try await acceptMovie(at: url, date: date) }
                 catch { if !waitingToQuit { report(error, title: "La vidéo enregistrée dans Téléchargements ne peut pas être ouverte.") } }
             } catch {
@@ -418,23 +448,29 @@ import ScreenCaptureKit
             archiveFinished()
         }
         let url = try await MovieCutExporter.export(source: source, cut: cut, into: downloads())
-        lastMovie = url
         // Once the file exists in Downloads, finish adding it to history even if Cancel arrives here.
         _ = try await Task { try await self.acceptMovie(at: url, date: Date(), replacing: recordID) }.value
     }
 
-    @objc func showHistory() {
+    @objc func showHistory() { presentHistory(focusingLatest: false) }
+
+    func presentHistory(focusingLatest: Bool) {
         (NSApp.keyWindow?.windowController as? CaptureEditorWindow)?.finishEditing()
         do { try history.load() }
         catch { report(error, title: "L’historique ne peut pas être ouvert."); return }
         if gallery == nil {
             let view = HistoryGallery(history: history, open: { [weak self] in self?.openRecord($0) },
                                       copy: { [weak self] in self?.copyRecord($0) },
+                                      reveal: { [weak self] in self?.revealRecord($0) },
+                                      togglePin: { [weak self] in self?.togglePin($0) },
                                       remove: { [weak self] in self?.removeRecord($0) },
                                       importImages: { [weak self] in self?.chooseImages() })
             gallery = HistoryWindow(gallery: view)
         }
-        if let gallery { present(gallery) }
+        if let gallery {
+            gallery.focusCapture(focusingLatest ? history.entries.first?.id : nil)
+            present(gallery)
+        }
     }
 
     func openRecord(_ record: CaptureRecord) {
@@ -472,7 +508,19 @@ import ScreenCaptureKit
         do {
             try history.moveToTrash(record)
             active?.close()
-        } catch { report(error, title: "Cette capture ne peut pas être placée dans la corbeille.") }
+        } catch { report(error, title: "Cette capture ne peut pas être retirée de l’historique.") }
+    }
+
+    private func revealRecord(_ record: CaptureRecord) {
+        do {
+            let url = try history.fileURL(for: record)
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } catch { report(error, title: "Le fichier ne peut pas être affiché dans le Finder.") }
+    }
+
+    private func togglePin(_ record: CaptureRecord) {
+        do { try history.togglePin(for: record) }
+        catch { report(error, title: "L’épingle ne peut pas être modifiée.") }
     }
 
     private func chooseImages() {

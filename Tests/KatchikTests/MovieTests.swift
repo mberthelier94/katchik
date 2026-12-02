@@ -130,6 +130,9 @@ final class MovieTests: XCTestCase {
         XCTAssertThrowsError(try reloaded.document(for: record))
         let stored = library.appendingPathComponent(record.id)
         XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: stored.path)), ["preview.png", "capture.json"])
+        let moved = root.appendingPathComponent("Mire déplacée.mp4")
+        try fm.moveItem(at: url, to: moved)
+        XCTAssertEqual(try reloaded.fileURL(for: record).resolvingSymlinksInPath().path, moved.resolvingSymlinksInPath().path)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         var gallery: HistoryWindow?
@@ -137,9 +140,13 @@ final class MovieTests: XCTestCase {
                                    present: { gallery = $0 as? HistoryWindow })
         delegate.showHistory()
         let galleryView = try XCTUnwrap(gallery?.window?.contentView as? NSHostingView<HistoryGallery>)
+        galleryView.rootView.togglePin(record)
+        let pinned = CaptureHistory(directory: library)
+        try pinned.load()
+        XCTAssertEqual(pinned.entries.filter(\.isPinned).map(\.id), [record.id])
         galleryView.rootView.copy(record)
         let pasted = try XCTUnwrap((board.readObjects(forClasses: [NSURL.self]) as? [URL])?.first)
-        XCTAssertEqual(pasted.resolvingSymlinksInPath().path, url.resolvingSymlinksInPath().path)
+        XCTAssertEqual(pasted.resolvingSymlinksInPath().path, moved.resolvingSymlinksInPath().path)
         let entryBookmark = try stored.bookmarkData()
         galleryView.rootView.remove(record)
         var stale = false
@@ -148,9 +155,9 @@ final class MovieTests: XCTestCase {
            discarded.lastPathComponent == record.id, discarded.deletingLastPathComponent().lastPathComponent == ".Trash" {
             try? fm.removeItem(at: discarded)
         }
-        XCTAssertTrue(fm.fileExists(atPath: url.path))
+        XCTAssertTrue(fm.fileExists(atPath: moved.path))
         XCTAssertEqual(reloaded.entries, [photo])
-        try fm.removeItem(at: url)
+        try fm.removeItem(at: moved)
         XCTAssertThrowsError(try movie.fileURL())
     }
 

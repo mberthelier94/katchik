@@ -52,6 +52,12 @@ Dans **Découper**, gardez un extrait ou retirez un passage au milieu de la vid�
 
 Les photos et les vidéos rejoignent l’historique local. Le bandeau au bas de l’éditeur donne accès aux douze captures récentes. La galerie complète permet de rouvrir une photo avec ses annotations ou de reprendre une vidéo.
 
+Un double-clic sur l’icône de la barre des menus ouvre la galerie et met en évidence la dernière capture. **Historique des captures…** est la première commande du menu.
+
+Dans **Tout voir**, le bouton **…** et le clic droit donnent accès aux actions de chaque vignette. **Afficher dans le Finder** sélectionne le PNG original archivé ou le fichier vidéo. **Épingler** place la capture dans la section **Épinglées**, en haut de la galerie. Les épingles sont conservées au redémarrage.
+
+Pour supprimer une image, choisissez **Placer dans la corbeille**. Pour une vidéo, **Retirer de l’historique** enlève l’entrée de la galerie et conserve le fichier vidéo.
+
 ## Compatibilité
 
 | macOS | Fonctionnalités |

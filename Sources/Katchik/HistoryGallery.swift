@@ -135,9 +135,14 @@ struct HistoryGallery: View {
     @ObservedObject var history: CaptureHistory
     let open: (CaptureRecord) -> Void
     let copy: (CaptureRecord) -> Void
+    let reveal: (CaptureRecord) -> Void
+    let togglePin: (CaptureRecord) -> Void
     let remove: (CaptureRecord) -> Void
     let importImages: () -> Void
+    var focusedCaptureID: String?
+    var scrollRequest = UUID()
     private let columns = [GridItem(.adaptive(minimum: 150, maximum: 240), spacing: 16, alignment: .top)]
+    private enum ScrollTarget: Hashable { case top }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -158,24 +163,50 @@ struct HistoryGallery: View {
                                        description: Text("Vos prochaines captures apparaîtront ici."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                let groups = Dictionary(grouping: history.entries) { Calendar.current.startOfDay(for: $0.date) }
-                ScrollView {
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
-                        ForEach(groups.keys.sorted(by: >), id: \.self) { day in
-                            Section {
-                                ForEach(groups[day] ?? []) { entry in tile(entry) }
-                            } header: {
-                                Text(dayTitle(day)).font(.title3.weight(.semibold))
-                                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
-                            }
-                        }
-                    }
-                    .padding(20)
-                }
+                galleryGrid
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .environment(\.locale, Locale(identifier: "fr_FR"))
+    }
+
+    private var galleryGrid: some View {
+        let pinned = history.entries.filter(\.isPinned)
+        let groups = Dictionary(grouping: history.entries.filter { !$0.isPinned }) {
+            Calendar.current.startOfDay(for: $0.date)
+        }
+        return ScrollViewReader { reader in
+            ScrollView {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
+                    if !pinned.isEmpty {
+                        Section {
+                            ForEach(pinned) { entry in tile(entry) }
+                        } header: {
+                            sectionTitle { Label("Épinglées", systemImage: "pin.fill") }
+                        }
+                    }
+                    ForEach(groups.keys.sorted(by: >), id: \.self) { day in
+                        Section {
+                            ForEach(groups[day] ?? []) { entry in tile(entry) }
+                        } header: {
+                            sectionTitle { Text(dayTitle(day)) }
+                        }
+                    }
+                }
+                .padding(20)
+                .id(ScrollTarget.top)
+            }
+            .onChange(of: scrollRequest, initial: true) { _, _ in
+                if let focusedCaptureID { reader.scrollTo(focusedCaptureID) }
+                else { reader.scrollTo(ScrollTarget.top, anchor: .top) }
+            }
+        }
+    }
+
+    private func sectionTitle<Title: View>(@ViewBuilder title: () -> Title) -> some View {
+        title().font(.title3.weight(.semibold))
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func dayTitle(_ date: Date) -> String {
@@ -185,38 +216,74 @@ struct HistoryGallery: View {
     }
 
     private func tile(_ entry: CaptureRecord) -> some View {
-        Button { open(entry) } label: {
+        let focused = focusedCaptureID == entry.id
+        let dateFormat: Date.FormatStyle = entry.isPinned
+            ? .dateTime.day().month(.abbreviated).hour().minute()
+            : .dateTime.hour().minute().second()
+        return Button { open(entry) } label: {
             VStack(alignment: .leading, spacing: 5) {
-                CaptureThumbnail(history: history, entry: entry).aspectRatio(1.65, contentMode: .fit)
-                Text(entry.date, format: .dateTime.hour().minute().second()).font(.headline).monospacedDigit()
-                Text("\(entry.width) × \(entry.height) px").font(.caption).foregroundStyle(.secondary)
+                CaptureThumbnail(history: history, entry: entry, selected: focused).aspectRatio(1.65, contentMode: .fit)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(entry.date, format: dateFormat).font(.headline).monospacedDigit().lineLimit(1)
+                    Text("\(entry.width) × \(entry.height) px").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .padding(.trailing, 32)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(captureLabel(entry))
+        .accessibilityAddTraits(focused ? .isSelected : [])
         .help(entry.movie == nil ? "Ouvrir la capture dans l’éditeur" : "Lire et découper la vidéo dans Katchik")
-        .contextMenu {
-            Button(entry.movie == nil ? "Ouvrir dans l’éditeur" : "Lire la vidéo") { open(entry) }
-            Button(entry.movie == nil ? "Copier l’image" : "Copier le fichier vidéo") { copy(entry) }
-            Divider()
-            Button(entry.movie == nil ? "Placer dans la corbeille" : "Retirer de l’historique", role: .destructive) { remove(entry) }
+        .overlay(alignment: .bottomTrailing) {
+            Menu {
+                actions(for: entry)
+            } label: {
+                Label("Actions de la capture", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Actions de la capture")
+            .accessibilityLabel("Actions · \(captureLabel(entry))")
+            .padding(.bottom, 4)
         }
+        .contextMenu { actions(for: entry) }
+        .id(entry.id)
+    }
+
+    @ViewBuilder private func actions(for entry: CaptureRecord) -> some View {
+        Button(entry.movie == nil ? "Ouvrir dans l’éditeur" : "Lire la vidéo") { open(entry) }
+        Button(entry.movie == nil ? "Copier l’image" : "Copier le fichier vidéo") { copy(entry) }
+        Button("Afficher dans le Finder", systemImage: "folder") { reveal(entry) }
+        Button(entry.isPinned ? "Désépingler" : "Épingler", systemImage: entry.isPinned ? "pin.slash" : "pin") { togglePin(entry) }
+        Divider()
+        Button(entry.movie == nil ? "Placer dans la corbeille" : "Retirer de l’historique", role: .destructive) { remove(entry) }
     }
 }
 
 final class HistoryWindow: NSWindowController {
+    private let host: NSHostingView<HistoryGallery>
+
     init(gallery: HistoryGallery) {
+        host = NSHostingView(rootView: gallery)
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 760, height: 500),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.title = "Historique · Katchik"
         window.contentMinSize = CGSize(width: 380, height: 270)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: gallery)
+        window.contentView = host
         super.init(window: window)
         window.center()
         window.setFrameAutosaveName("DeclicHistory")
+    }
+
+    func focusCapture(_ id: String?) {
+        var view = host.rootView
+        view.focusedCaptureID = id
+        view.scrollRequest = UUID()
+        host.rootView = view
     }
 
     @available(*, unavailable)

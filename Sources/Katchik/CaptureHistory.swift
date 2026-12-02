@@ -41,6 +41,9 @@ struct CaptureRecord: Codable, Identifiable, Equatable {
     let height: Int
     var revision = UUID()
     var movie: MovieReference?
+    var pinnedAt: Date?
+
+    var isPinned: Bool { pinnedAt != nil }
 
     init(image: CGImage, date: Date = Date(), id: String = UUID().uuidString) {
         self.id = id
@@ -139,8 +142,7 @@ private struct StoredEdits: Codable {
     }
 }
 
-private func readImage(in folder: URL) throws -> CGImage {
-    let url = folder.appendingPathComponent("original.png")
+private func readImage(at url: URL) throws -> CGImage {
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw KatchikError.image }
     return image
@@ -289,7 +291,25 @@ private actor HistoryPreviews {
         guard record.movie == nil else { throw KatchikError.image }
         let folder = root.appendingPathComponent(record.id)
         let edits = try StoredEdits.read(from: folder)
-        return try edits.document(image: readImage(in: folder))
+        return try edits.document(image: readImage(at: fileURL(for: record)))
+    }
+
+    func fileURL(for record: CaptureRecord) throws -> URL {
+        if let movie = record.movie { return try movie.fileURL() }
+        let url = root.appendingPathComponent(record.id).appendingPathComponent("original.png")
+        guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        return url
+    }
+
+    func togglePin(for record: CaptureRecord) throws {
+        guard let index = entries.firstIndex(where: { $0.id == record.id }) else { return }
+        var updated = entries[index]
+        updated.pinnedAt = updated.isPinned ? nil : Date()
+        let url = root.appendingPathComponent(record.id).appendingPathComponent("capture.json")
+        try JSONEncoder().encode(updated).write(to: url, options: .atomic)
+        entries[index] = updated
     }
 
     func thumbnail(for record: CaptureRecord) async throws -> CGImage {
@@ -322,6 +342,7 @@ private actor HistoryPreviews {
     }
 
     func moveToTrash(_ record: CaptureRecord) throws {
+        guard entries.contains(where: { $0.id == record.id }) else { return }
         try FileManager.default.trashItem(at: root.appendingPathComponent(record.id), resultingItemURL: nil)
         entries.removeAll { $0.id == record.id }
     }

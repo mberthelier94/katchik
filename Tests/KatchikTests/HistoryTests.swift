@@ -161,4 +161,50 @@ final class HistoryTests: XCTestCase {
         XCTAssertEqual(reload.entries.count, 1)
         XCTAssertEqual(try reload.document(for: reload.entries[0]).original.width, 640)
     }
+
+    @MainActor func testGalleryOpensLatestCaptureAndKeepsPinnedOlderPhotoAcrossLaunches() async throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = CaptureHistory(directory: folder)
+        let doc = ImageDocument(try image(12))
+        let older = CaptureRecord(image: doc.original, date: Date(timeIntervalSince1970: 1))
+        let latest = CaptureRecord(image: doc.original)
+        try await store.archive(older, document: doc)
+        try await store.archive(latest, document: doc)
+        let originalURL = folder.appendingPathComponent(older.id).appendingPathComponent("original.png")
+        XCTAssertEqual(try store.fileURL(for: older), originalURL)
+        let originalData = try Data(contentsOf: originalURL)
+
+        var shown: HistoryWindow?
+        let delegate = AppDelegate(history: store, present: { shown = $0 as? HistoryWindow })
+        delegate.showHistory()
+        let gallery = try XCTUnwrap(shown)
+        let host = try XCTUnwrap(gallery.window?.contentView as? NSHostingView<HistoryGallery>)
+        host.rootView.togglePin(older)
+        XCTAssertEqual(store.entries.filter(\.isPinned).map(\.id), [older.id])
+        XCTAssertEqual(store.entries.first?.id, latest.id)
+        XCTAssertEqual(store.recent(including: latest).map(\.id), [latest.id, older.id])
+
+        delegate.presentHistory(focusingLatest: true)
+        XCTAssertIdentical(shown, gallery)
+        XCTAssertEqual(host.rootView.focusedCaptureID, latest.id)
+        let request = host.rootView.scrollRequest
+        delegate.presentHistory(focusingLatest: true)
+        XCTAssertNotEqual(host.rootView.scrollRequest, request)
+        let menu = delegate.makeStatusMenu()
+        XCTAssertEqual(menu.items.first?.title, "Historique des captures…")
+        XCTAssertFalse(menu.items.contains { $0.title.contains("dernière vidéo") })
+        delegate.showHistory()
+        XCTAssertNil(host.rootView.focusedCaptureID)
+
+        let reloaded = CaptureHistory(directory: folder)
+        try reloaded.load()
+        XCTAssertEqual(reloaded.entries.filter(\.isPinned).map(\.id), [older.id])
+        XCTAssertEqual(try Data(contentsOf: originalURL), originalData)
+        try reloaded.togglePin(for: older)
+        let nextLaunch = CaptureHistory(directory: folder)
+        try nextLaunch.load()
+        XCTAssertEqual(nextLaunch.entries, [latest, older])
+    }
 }

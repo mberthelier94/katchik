@@ -39,13 +39,17 @@ final class RegionSelectionTests: XCTestCase {
             XCTAssertEqual(gesture.region, expected)
             XCTAssertEqual(gesture.release(at: end, time: 1 + wait + 0.01), expected)
         }
-        // A held click with no rectangle should allow a retry, even if the hold timer was delayed.
+        // A held click without a rectangle keeps the highlighted target if there is one.
         gesture.press(at: origin, time: 3, limit: nil)
-        XCTAssertNil(gesture.release(at: origin, time: 3.45))
+        XCTAssertEqual(gesture.release(at: origin, time: 3.60), window.rect)
+        XCTAssertFalse(gesture.pressed)
+        gesture.hover(at: origin, target: nil)
+        gesture.press(at: origin, time: 4, limit: nil)
+        XCTAssertNil(gesture.release(at: origin, time: 4.60))
         XCTAssertFalse(gesture.pressed)
         gesture.hover(at: origin, target: window)
-        gesture.press(at: origin, time: 4, limit: nil)
-        XCTAssertEqual(gesture.release(at: origin, time: 4.10), window.rect)
+        gesture.press(at: origin, time: 5, limit: nil)
+        XCTAssertEqual(gesture.release(at: origin, time: 5.10), window.rect)
     }
 
     func testWindowOrderAndQuartzCoordinatesOnOffsetScreens() throws {
