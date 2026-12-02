@@ -16,9 +16,9 @@ enum KatchikError: LocalizedError {
 
 enum DrawingTool: Int, CaseIterable, Codable {
     // Keep the existing raw values for archived captures.
-    case text = 0, rectangle, oval, selection, arrow, blur, highlighter, step
+    case text = 0, rectangle, oval, selection, arrow, blur, highlighter, step, crop
 
-    static let toolbarOrder: [Self] = [.selection, .text, .arrow, .rectangle, .oval, .highlighter, .blur, .step]
+    static let toolbarOrder: [Self] = [.selection, .text, .arrow, .rectangle, .oval, .highlighter, .blur, .step, .crop]
 
     var title: String {
         switch self {
@@ -30,6 +30,7 @@ enum DrawingTool: Int, CaseIterable, Codable {
         case .blur: return "Flou"
         case .highlighter: return "Surligneur"
         case .step: return "Étape"
+        case .crop: return "Recadrer"
         }
     }
 
@@ -43,11 +44,12 @@ enum DrawingTool: Int, CaseIterable, Codable {
         case .blur: return "drop.halffull"
         case .highlighter: return "highlighter"
         case .step: return "1.circle"
+        case .crop: return "crop"
         }
     }
 }
 
-struct AnnotationEdit: Codable {
+struct LayerChange: Codable {
     let index: Int
     let before: Annotation?
     let after: Annotation?
@@ -55,10 +57,55 @@ struct AnnotationEdit: Codable {
     var inverse: Self { Self(index: index, before: after, after: before) }
 }
 
+struct StepCaption: Codable, Equatable {
+    let step: Int
+    let caption: Int
+}
+
+struct EditValue<Value: Codable>: Codable {
+    let before: Value
+    let after: Value
+    var inverse: Self { Self(before: after, after: before) }
+}
+
+struct AnnotationEdit: Codable {
+    var layers: [LayerChange]
+    var links: EditValue<[StepCaption]>?
+    var crop: EditValue<CGRect>?
+
+    init(layers: [LayerChange] = [], links: EditValue<[StepCaption]>? = nil, crop: EditValue<CGRect>? = nil) {
+        self.layers = layers
+        self.links = links
+        self.crop = crop
+    }
+
+    init(index: Int, before: Annotation?, after: Annotation?) {
+        self.init(layers: [LayerChange(index: index, before: before, after: after)])
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        if values.contains(.layers) {
+            layers = try values.decode([LayerChange].self, forKey: .layers)
+            links = try values.decodeIfPresent(EditValue<[StepCaption]>.self, forKey: .links)
+            crop = try values.decodeIfPresent(EditValue<CGRect>.self, forKey: .crop)
+        } else {
+            // Previous versions stored a single layer change directly in the undo stack.
+            layers = [try LayerChange(from: decoder)]
+        }
+    }
+
+    var inverse: Self {
+        Self(layers: layers.reversed().map(\.inverse), links: links?.inverse, crop: crop?.inverse)
+    }
+}
+
 final class ImageDocument {
     let original: CGImage
     private let renderer: AnnotationRenderer
     private(set) var annotations: [Annotation]
+    private(set) var captionLinks: [StepCaption]
+    private(set) var cropRect: CGRect
     private(set) var undoStack: [AnnotationEdit]
     private(set) var redoStack: [AnnotationEdit]
     var canUndo: Bool { !undoStack.isEmpty }
@@ -66,28 +113,107 @@ final class ImageDocument {
     var onChange: ((AnnotationEdit) -> Void)?
 
     init(_ image: CGImage, annotations: [Annotation] = [], undoStack: [AnnotationEdit]? = nil,
-         redoStack: [AnnotationEdit] = []) {
+         redoStack: [AnnotationEdit] = [], cropRect: CGRect? = nil, captionLinks: [StepCaption] = []) {
         original = image
         renderer = AnnotationRenderer(image)
         self.annotations = annotations
+        let full = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let crop = cropRect?.integral.intersection(full) ?? full
+        self.cropRect = crop.isEmpty ? full : crop
+        self.captionLinks = captionLinks.filter {
+            annotations.indices.contains($0.step) && annotations[$0.step].tool == .step &&
+                annotations.indices.contains($0.caption) && annotations[$0.caption].tool == .text
+        }
         self.undoStack = undoStack ?? annotations.enumerated().map { AnnotationEdit(index: $0.offset, before: nil, after: $0.element) }
         self.redoStack = redoStack
     }
 
     var bounds: CGRect { CGRect(x: 0, y: 0, width: original.width, height: original.height) }
 
-    func append(_ annotation: Annotation) {
-        commit(AnnotationEdit(index: annotations.count, before: nil, after: annotation))
+    func setCrop(_ rect: CGRect) {
+        let next = rect.standardized.integral.intersection(bounds)
+        guard !next.isEmpty, next != cropRect else { return }
+        commit(AnnotationEdit(crop: EditValue(before: cropRect, after: next)))
+    }
+
+    func link(at index: Int) -> StepCaption? { captionLinks.first { $0.step == index || $0.caption == index } }
+
+    func attachCaption(_ pair: StepCaption) {
+        guard annotations.indices.contains(pair.step), annotations[pair.step].tool == .step,
+              annotations.indices.contains(pair.caption), annotations[pair.caption].tool == .text,
+              link(at: pair.step) == nil, link(at: pair.caption) == nil else { return }
+        commit(AnnotationEdit(links: EditValue(before: captionLinks, after: captionLinks + [pair])))
+    }
+
+    func detachCaption(at index: Int) {
+        guard let link = link(at: index) else { return }
+        commit(AnnotationEdit(links: EditValue(before: captionLinks, after: captionLinks.filter { $0 != link })))
+    }
+
+    func append(_ annotation: Annotation, captionFor step: Int? = nil) {
+        var edit = AnnotationEdit(index: annotations.count, before: nil, after: annotation)
+        if let step, annotations.indices.contains(step), annotations[step].tool == .step,
+           annotation.tool == .text, link(at: step) == nil {
+            edit.links = EditValue(before: captionLinks, after: captionLinks + [StepCaption(step: step, caption: annotations.count)])
+        }
+        commit(edit)
+    }
+
+    func movement(of selection: IndexSet, dx: CGFloat, dy: CGFloat, in area: CGRect) -> [LayerChange] {
+        var indices = selection
+        for link in captionLinks where selection.contains(link.step) || selection.contains(link.caption) {
+            indices.insert(link.step)
+            indices.insert(link.caption)
+        }
+        let group = indices.reduce(CGRect.null) { $0.union(annotations[$1].bounds) }
+        guard !group.isNull else { return [] }
+        // An annotation can already cross a cropped edge. Start from its current position without snapping it.
+        let x = min(max(dx, min(0, area.minX - group.minX)), max(0, area.maxX - group.maxX))
+        let y = min(max(dy, min(0, area.minY - group.minY)), max(0, area.maxY - group.maxY))
+        guard x != 0 || y != 0 else { return [] }
+        return indices.map { LayerChange(index: $0, before: annotations[$0], after: annotations[$0].offset(dx: x, dy: y)) }
+    }
+
+    func commitMovement(_ changes: [LayerChange]) {
+        if !changes.isEmpty { commit(AnnotationEdit(layers: changes)) }
+    }
+
+    private func companionChange(at index: Int, to item: Annotation) -> LayerChange? {
+        guard let link = link(at: index), index == link.step else { return nil }
+        let old = annotations[index].bounds, next = item.bounds
+        let other = link.caption
+        let otherItem = annotations[other]
+        let right = otherItem.bounds.midX >= old.midX
+        let dx = right ? next.maxX - old.maxX : next.minX - old.minX
+        let dy = next.midY - old.midY
+        guard dx != 0 || dy != 0 else { return nil }
+        return LayerChange(index: other, before: otherItem, after: otherItem.offset(dx: dx, dy: dy).keptInside(bounds))
     }
 
     func replace(at index: Int, with annotation: Annotation) {
         guard annotations.indices.contains(index), annotations[index] != annotation else { return }
-        commit(AnnotationEdit(index: index, before: annotations[index], after: annotation))
+        var edit = AnnotationEdit(index: index, before: annotations[index], after: annotation)
+        if let companion = companionChange(at: index, to: annotation) { edit.layers.append(companion) }
+        commit(edit)
     }
 
     func remove(at index: Int) {
         guard annotations.indices.contains(index) else { return }
-        commit(AnnotationEdit(index: index, before: annotations[index], after: nil))
+        remove(at: IndexSet(integer: index))
+    }
+
+    func remove(at indices: IndexSet) {
+        guard !indices.isEmpty else { return }
+        var removed = indices
+        for link in captionLinks where indices.contains(link.step) { removed.insert(link.caption) }
+        let layers = removed.reversed().map { LayerChange(index: $0, before: annotations[$0], after: nil) }
+        func remap(_ i: Int) -> Int { i - removed.count(in: 0..<i) }
+        let remaining = captionLinks.compactMap { link -> StepCaption? in
+            guard !removed.contains(link.step), !removed.contains(link.caption) else { return nil }
+            return StepCaption(step: remap(link.step), caption: remap(link.caption))
+        }
+        let updated = remaining == captionLinks ? nil : EditValue(before: captionLinks, after: remaining)
+        commit(AnnotationEdit(layers: layers, links: updated))
     }
 
     private func commit(_ edit: AnnotationEdit) {
@@ -98,18 +224,28 @@ final class ImageDocument {
     }
 
     private func apply(_ edit: AnnotationEdit) -> Bool {
-        switch (edit.before, edit.after) {
-        case let (nil, item?):
-            guard (0...annotations.count).contains(edit.index) else { return false }
-            annotations.insert(item, at: edit.index)
-        case let (_?, item?):
-            guard annotations.indices.contains(edit.index) else { return false }
-            annotations[edit.index] = item
-        case (_?, nil):
-            guard annotations.indices.contains(edit.index) else { return false }
-            annotations.remove(at: edit.index)
-        case (nil, nil): return false
+        var next = annotations
+        for change in edit.layers {
+            switch (change.before, change.after) {
+            case let (nil, item?):
+                guard (0...next.count).contains(change.index) else { return false }
+                next.insert(item, at: change.index)
+            case let (_?, item?):
+                guard next.indices.contains(change.index) else { return false }
+                next[change.index] = item
+            case (_?, nil):
+                guard next.indices.contains(change.index) else { return false }
+                next.remove(at: change.index)
+            case (nil, nil): return false
+            }
         }
+        if let crop = edit.crop {
+            let rect = crop.after.integral.intersection(bounds)
+            guard !rect.isEmpty else { return false }
+            cropRect = rect
+        }
+        annotations = next
+        if let links = edit.links { captionLinks = links.after }
         return true
     }
 
@@ -126,20 +262,30 @@ final class ImageDocument {
     }
 
     @discardableResult
-    func draw(in context: CGContext, replacing index: Int? = nil, with preview: Annotation? = nil) -> Bool {
+    func draw(in context: CGContext, replacing index: Int? = nil, with preview: Annotation? = nil,
+              movement: [LayerChange] = []) -> Bool {
         var layers = annotations
+        for change in movement { if let item = change.after { layers[change.index] = item } }
         if let index, layers.indices.contains(index) {
-            if let preview { layers[index] = preview }
-            else { layers.remove(at: index) }
-        } else if let preview {
-            layers.append(preview)
-        }
+            if let preview {
+                layers[index] = preview
+                if let change = companionChange(at: index, to: preview), let other = change.after {
+                    layers[change.index] = other
+                }
+            } else { layers.remove(at: index) }
+        } else if let preview { layers.append(preview) }
         return renderer.draw(layers, in: context)
     }
 
     func rendered() throws -> CGImage {
-        guard !annotations.isEmpty else { return original }
-        let context = try imageContext(width: original.width, height: original.height, colorSpace: original.colorSpace)
+        if annotations.isEmpty {
+            if cropRect == bounds { return original }
+            let topLeft = CGRect(x: cropRect.minX, y: bounds.maxY - cropRect.maxY, width: cropRect.width, height: cropRect.height)
+            guard let image = original.cropping(to: topLeft) else { throw KatchikError.image }
+            return image
+        }
+        let context = try imageContext(width: Int(cropRect.width), height: Int(cropRect.height), colorSpace: original.colorSpace)
+        context.translateBy(x: -cropRect.minX, y: -cropRect.minY)
         guard draw(in: context), let output = context.makeImage() else { throw KatchikError.image }
         return output
     }

@@ -419,3 +419,43 @@ final class HistoryTests: XCTestCase {
         XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: trash.path)), ["capture-0", "capture-1", "capture-2"])
     }
 }
+
+extension HistoryTests {
+    @MainActor func testSearchTitlesLegacyAnnotationsAndMediaFilterAcrossLaunches() async throws {
+        _ = NSApplication.shared
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = CaptureHistory(directory: root)
+        let doc = ImageDocument(try image())
+        let record = CaptureRecord(image: doc.original)
+        try await store.archive(record, document: doc)
+        try store.setTitle("  Dossier Alpha  ", for: record)
+        let legacy = """
+        {"annotations":[{"text":{"_0":"Vérifier le statut","_1":[80,140],"_2":{"red":1,"green":0,"blue":0,"alpha":1},"_3":22}}]}
+        """
+        try Data(legacy.utf8).write(to: root.appendingPathComponent(record.id).appendingPathComponent("edits.json"))
+        let relaunched = CaptureHistory(directory: root)
+        try relaunched.load()
+        let movie = CaptureRecord(movie: MovieReference(url: root.appendingPathComponent("Atelier.mp4"), duration: 1),
+                                  width: 100, height: 100, date: Date())
+        let entries = [movie] + relaunched.entries
+        XCTAssertEqual(entries[1].title, "Dossier Alpha")
+        XCTAssertEqual(HistoryMediaFilter.all.results(in: entries, matching: "alpha VERIFIER statut").map(\.id), [record.id])
+        XCTAssertEqual(HistoryMediaFilter.videos.results(in: entries, matching: "atelier").map(\.id), [movie.id])
+        XCTAssertTrue(HistoryMediaFilter.photos.results(in: entries, matching: "atelier").isEmpty)
+        XCTAssertEqual(HistoryMediaFilter.all.results(in: entries, matching: "").count, 2)
+        let edited = try relaunched.document(for: record)
+        edited.remove(at: 0)
+        try relaunched.saveEdits(edited, for: record)
+        XCTAssertTrue(HistoryMediaFilter.all.results(in: relaunched.entries, matching: "statut").isEmpty)
+        try relaunched.setTitle("", for: record)
+        XCTAssertNil(relaunched.entries[0].title)
+        var shown: HistoryWindow?
+        let app = AppDelegate(history: relaunched, present: { shown = $0 as? HistoryWindow })
+        let cmd = try XCTUnwrap(app.makeMainMenu().items.compactMap(\.submenu).flatMap(\.items).first { $0.keyEquivalent == "f" })
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(cmd.action), to: cmd.target, from: cmd))
+        defer { shown?.close() }
+        let host = try XCTUnwrap(shown?.window?.contentView as? NSHostingView<HistoryGallery>)
+        XCTAssertNotNil(host.rootView.searchRequest)
+    }
+}

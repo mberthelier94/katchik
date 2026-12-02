@@ -7,7 +7,17 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
     private lazy var moreColors = NSButton(image: NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)!,
                                            target: self, action: #selector(showColorPanel))
     private let textInspector = TextInspector()
-    private var canvasTop: NSLayoutConstraint!
+    private lazy var cropControls: NSStackView = {
+        let apply = ToolbarButton("Appliquer", symbol: "checkmark", style: .primary, help: "Valider le cadre (Entrée)",
+                                  target: self, action: #selector(applyCrop))
+        let cancel = ToolbarButton("Annuler", symbol: "xmark", style: .secondary, help: "Annuler le cadrage (Échap)",
+                                   target: self, action: #selector(cancelCrop))
+        let reset = ToolbarButton("Cadre original", symbol: "arrow.uturn.backward", style: .plain, help: "Rétablir les bords de la prise",
+                                  target: self, action: #selector(restoreCrop))
+        let controls = NSStackView(views: [apply, cancel, reset])
+        controls.spacing = 8
+        return controls
+    }()
     private var copyFeedback: Task<Void, Never>?
     private lazy var undoButton = ToolbarButton("Annuler", symbol: "arrow.uturn.backward", style: .plain,
         help: "Annuler (⌘Z)", target: self, action: #selector(undo(_:)))
@@ -106,12 +116,11 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
         status.lineBreakMode = .byTruncatingTail
         status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        for view in [bar, textInspector, canvas, status, pixels] {
+        for view in [bar, textInspector, cropControls, canvas, status, pixels] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
         let footerBottom = bottomOfWorkspace(in: root)
-        canvasTop = canvas.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 10)
         NSLayoutConstraint.activate([
             bar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 15),
             bar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -15),
@@ -121,9 +130,11 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
             textInspector.trailingAnchor.constraint(lessThanOrEqualTo: bar.trailingAnchor),
             textInspector.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 7),
             textInspector.heightAnchor.constraint(equalToConstant: 30),
+            cropControls.leadingAnchor.constraint(equalTo: textInspector.leadingAnchor),
+            cropControls.centerYAnchor.constraint(equalTo: textInspector.centerYAnchor),
             canvas.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             canvas.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            canvasTop,
+            canvas.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 45),
             canvas.bottomAnchor.constraint(equalTo: footerBottom, constant: -32),
             status.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 13),
             status.trailingAnchor.constraint(lessThanOrEqualTo: pixels.leadingAnchor, constant: -10),
@@ -147,8 +158,6 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
     }
 
     private func observeDocument() {
-        let image = canvas.document.original
-        pixels.stringValue = "\(image.width) × \(image.height) px"
         canvas.document.onChange = { [weak self] edit in
             guard let self else { return }
             self.clearCopyFeedback()
@@ -167,6 +176,10 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
         window?.makeFirstResponder(canvas)
     }
 
+    @objc private func applyCrop() { canvas.finishCrop(apply: true); window?.makeFirstResponder(canvas) }
+    @objc private func cancelCrop() { canvas.finishCrop(apply: false); window?.makeFirstResponder(canvas) }
+    @objc private func restoreCrop() { canvas.restoreCropFrame(); window?.makeFirstResponder(canvas) }
+
     @objc private func changeColor() { canvas.changeColor(color.color) }
 
     @objc private func showColorPanel() { color.activate(true) }
@@ -174,7 +187,7 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
     private func updateToolLabels() {
         let width = window?.contentView?.bounds.width ?? 820
         for button in toolButtons {
-            button.showsTitle = width >= 1160 || (width >= 700 && button.tag == canvas.tool.rawValue)
+            button.showsTitle = width >= 1230 || (width >= 745 && button.tag == canvas.tool.rawValue)
         }
         saveButton.showsTitle = width >= 800
     }
@@ -187,18 +200,28 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
             button.state = button.tag == canvas.tool.rawValue ? .on : .off
         }
         updateToolLabels()
-        // Changing the canvas frame in mid-drag would move the image under the pointer.
-        if !canvas.isDraggingAnnotation {
-            textInspector.isHidden = !canvas.canFormatText
-            canvasTop.constant = canvas.canFormatText ? 45 : 10
-        }
+        let cropping = canvas.tool == .crop
+        cropControls.isHidden = !cropping
+        let size = (canvas.cropSelection?.rect ?? canvas.document.cropRect).size
+        pixels.stringValue = "\(Int(size.width)) × \(Int(size.height)) px"
+        textInspector.isHidden = !canvas.canFormatText
         undoButton.isEnabled = canvas.document.canUndo
         redoButton.isEnabled = canvas.document.canRedo
-        deleteButton.isEnabled = canvas.selectedAnnotation != nil
+        deleteButton.isEnabled = !canvas.selectedIndices.isEmpty
         color.isEnabled = canvas.canChangeColor
         moreColors.isEnabled = canvas.canChangeColor
         if color.color != canvas.currentColor { color.color = canvas.currentColor }
         textInspector.show(canvas.currentFormat, enabled: canvas.canFormatText)
+        if canvas.selectedIndices.count > 1 {
+            status.stringValue = canvas.linkableSelection == nil
+                ? "\(canvas.selectedIndices.count) annotations sélectionnées · Glissez pour déplacer. ⌫ pour supprimer."
+                : "Étape et texte sélectionnés · Glissez pour déplacer. Clic droit pour lier la légende."
+            return
+        }
+        if let index = canvas.selectedIndex, canvas.document.link(at: index) != nil {
+            status.stringValue = "Étape et légende liées · Glissez pour les déplacer. Clic droit pour dissocier."
+            return
+        }
         if canvas.selectedAnnotation?.tool == .step {
             status.stringValue = canvas.tool == .step
                 ? "Tapez une légende ou cliquez pour placer la prochaine étape."
@@ -210,7 +233,8 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
             return
         }
         switch canvas.tool {
-        case .selection: status.stringValue = "Cliquez sur une annotation pour la sélectionner."
+        case .crop: status.stringValue = "Tracez un cadre ou ajustez ses poignées. Entrée pour appliquer, Échap pour annuler."
+        case .selection: status.stringValue = "Cliquez, tracez un cadre de sélection ou ajoutez des annotations avec Maj-clic."
         case .rectangle: status.stringValue = "Glissez pour tracer un rectangle."
         case .oval: status.stringValue = "Glissez pour tracer un ovale."
         case .text: status.stringValue = "Cliquez pour écrire, puis validez avec Entrée."
@@ -226,8 +250,8 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
         canvas.finishText()
     }
 
-    @objc func undo(_ sender: Any?) { finishEditing(); canvas.document.undo() }
-    @objc func redo(_ sender: Any?) { finishEditing(); canvas.document.redo() }
+    @objc func undo(_ sender: Any?) { finishEditing(); canvas.finishCrop(apply: false); canvas.document.undo() }
+    @objc func redo(_ sender: Any?) { finishEditing(); canvas.finishCrop(apply: false); canvas.document.redo() }
     @objc func deleteAnnotation(_ sender: Any?) {
         textInspector.finishSizeEditing()
         canvas.deleteSelection()
@@ -236,6 +260,7 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
 
     @objc func copy(_ sender: Any?) {
         finishEditing()
+        canvas.finishCrop(apply: true)
         do {
             try ImageOutput.copy(canvas.document.rendered(), to: pasteboard)
             copyFeedback?.cancel()
@@ -262,6 +287,7 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
 
     @objc func saveCapture(_ sender: Any?) {
         finishEditing()
+        canvas.finishCrop(apply: true)
         do {
             let file = try ImageOutput.save(canvas.document.rendered(), into: downloads())
             status.stringValue = "Enregistré dans Téléchargements · \(file.lastPathComponent)"
@@ -273,7 +299,7 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
         switch menuItem.action {
         case #selector(undo(_:)): return canvas.document.canUndo
         case #selector(redo(_:)): return canvas.document.canRedo
-        case #selector(deleteAnnotation(_:)): return canvas.selectedAnnotation != nil
+        case #selector(deleteAnnotation(_:)): return !canvas.selectedIndices.isEmpty
         default: return true
         }
     }

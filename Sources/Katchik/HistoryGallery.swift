@@ -47,8 +47,9 @@ private struct CaptureThumbnail: View {
 
 private func captureLabel(_ entry: CaptureRecord) -> String {
     let date = entry.date.formatted(date: .abbreviated, time: .standard)
-    if let movie = entry.movie { return "Vidéo du \(date), durée \(movieTime(movie.duration)), \(entry.width) × \(entry.height) pixels" }
-    return "Capture du \(date), \(entry.width) × \(entry.height) pixels"
+    let title = entry.displayTitle.map { $0 + ". " } ?? ""
+    if let movie = entry.movie { return title + "Vidéo du \(date), durée \(movieTime(movie.duration)), \(entry.displayWidth) × \(entry.displayHeight) pixels" }
+    return title + "Capture du \(date), \(entry.displayWidth) × \(entry.displayHeight) pixels"
 }
 
 private extension CaptureRecord {
@@ -233,10 +234,18 @@ struct HistoryGallery: View {
     let showSettings: () -> Void
     var focusedCaptureID: String?
     var scrollRequest = UUID()
+    var searchRequest: UUID?
+    @State private var query = ""
+    @State private var filter = HistoryMediaFilter.all
+    @FocusState private var searching: Bool
+    @State private var renaming: CaptureRecord?
+    @State private var newTitle = ""
+    @State private var renameError: String?
     private let columns = [GridItem(.adaptive(minimum: 156, maximum: 250), spacing: 14, alignment: .top)]
     private enum ScrollTarget: Hashable { case top }
 
     var body: some View {
+        let results = filter.results(in: history.entries, matching: query)
         VStack(spacing: 0) {
             ViewThatFits(in: .horizontal) {
                 header(compact: false)
@@ -250,6 +259,7 @@ struct HistoryGallery: View {
             if let notice = history.limitNotice {
                 noticeLabel(notice)
             }
+            searchBar
             if history.entries.isEmpty {
                 VStack(spacing: 7) {
                     Image(systemName: "photo.on.rectangle.angled")
@@ -263,14 +273,64 @@ struct HistoryGallery: View {
                         .font(.callout).foregroundStyle(Color(nsColor: AppPalette.secondary))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if results.isEmpty {
+                VStack(spacing: 10) {
+                    Text("Aucun résultat").font(.headline)
+                    Button("Effacer la recherche et les filtres") { query = ""; filter = .all }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                galleryGrid
+                galleryGrid(results)
             }
         }
         .foregroundStyle(Color(nsColor: AppPalette.text))
         .background(Color(nsColor: AppPalette.paper))
         .tint(Color(nsColor: AppPalette.accent))
         .environment(\.locale, Locale(identifier: "fr_FR"))
+        .onChange(of: searchRequest, initial: true) { _, value in
+            if value != nil { searching = true }
+        }
+        .onChange(of: scrollRequest) { _, _ in
+            if focusedCaptureID != nil { query = ""; filter = .all }
+        }
+        .sheet(item: $renaming) { record in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Titre de la capture").font(.headline)
+                TextField("Titre facultatif", text: $newTitle).onSubmit { saveTitle(for: record) }
+                if let renameError { Text(renameError).foregroundStyle(.red) }
+                HStack {
+                    Spacer()
+                    Button("Annuler") { renaming = nil }.keyboardShortcut(.cancelAction)
+                    Button("Enregistrer") { saveTitle(for: record) }.keyboardShortcut(.defaultAction)
+                }
+            }.padding(20).frame(width: 350)
+        }
+    }
+
+    private func saveTitle(for record: CaptureRecord) {
+        do { try history.setTitle(newTitle, for: record); renaming = nil }
+        catch { renameError = error.localizedDescription }
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Titres et annotations", text: $query).textFieldStyle(.plain)
+                    .focused($searching).accessibilityLabel("Rechercher dans l’historique")
+                if !query.isEmpty {
+                    Button { query = ""; searching = true } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).accessibilityLabel("Effacer la recherche")
+                }
+            }
+            .padding(.horizontal, 8).frame(height: 29)
+            .background(Color(nsColor: AppPalette.surface), in: RoundedRectangle(cornerRadius: 7))
+            .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(Color(nsColor: searching ? AppPalette.accent : AppPalette.line)) }
+            Picker("Type de capture", selection: $filter) {
+                ForEach(HistoryMediaFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .labelsHidden().pickerStyle(.segmented).fixedSize()
+        }
+        .padding(.horizontal, 22).padding(.vertical, 9)
     }
 
     private func header(compact: Bool) -> some View {
@@ -318,9 +378,9 @@ struct HistoryGallery: View {
             .padding(.horizontal, 22).padding(.top, 8)
     }
 
-    private var galleryGrid: some View {
-        let pinned = history.entries.filter(\.isPinned)
-        let groups = Dictionary(grouping: history.entries.filter { !$0.isPinned }) {
+    private func galleryGrid(_ results: [CaptureRecord]) -> some View {
+        let pinned = results.filter(\.isPinned)
+        let groups = Dictionary(grouping: results.filter { !$0.isPinned }) {
             Calendar.current.startOfDay(for: $0.date)
         }
         return ScrollViewReader { reader in
@@ -379,12 +439,15 @@ struct HistoryGallery: View {
                     .aspectRatio(1.75, contentMode: .fit)
                     .background(Color(nsColor: AppPalette.toolWell).opacity(0.65))
                 VStack(alignment: .leading, spacing: 3) {
+                    if let title = entry.displayTitle {
+                        Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    }
                     Text(entry.date, format: dateFormat)
                         .font(.system(size: 13, weight: .semibold)).monospacedDigit()
                     HStack(spacing: 4) {
                         Image(systemName: entry.movie == nil ? "photo" : "video")
                             .foregroundStyle(Color(nsColor: AppPalette.accent))
-                        Text("\(entry.width) × \(entry.height) px")
+                        Text("\(entry.displayWidth) × \(entry.displayHeight) px")
                     }
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(Color(nsColor: AppPalette.secondary))
@@ -412,6 +475,11 @@ struct HistoryGallery: View {
     @ViewBuilder private func actions(for entry: CaptureRecord) -> some View {
         Button(entry.movie == nil ? "Ouvrir dans l’éditeur" : "Lire la vidéo") { open(entry) }
         Button(entry.movie == nil ? "Copier l’image" : "Copier le fichier vidéo") { copy(entry) }
+        Button("Modifier le titre…", systemImage: "pencil") {
+            newTitle = entry.title ?? entry.displayTitle ?? ""
+            renameError = nil
+            renaming = entry
+        }
         Button("Afficher dans le Finder", systemImage: "folder") { reveal(entry) }
         Button(entry.pinTitle, systemImage: entry.isPinned ? "pin.slash" : "pin") { togglePin(entry) }
         Divider()
@@ -437,6 +505,12 @@ final class HistoryWindow: NSWindowController {
         super.init(window: window)
         window.center()
         window.setFrameAutosaveName("DeclicHistory")
+    }
+
+    func focusSearch() {
+        var view = host.rootView
+        view.searchRequest = UUID()
+        host.rootView = view
     }
 
     func focusCapture(_ id: String?) {

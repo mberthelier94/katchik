@@ -167,3 +167,26 @@ final class KatchikTests: XCTestCase {
         XCTAssertEqual(reload.shortcut(for: .copy), copy)
     }
 }
+
+extension KatchikTests {
+    func testUnannotatedCropKeepsTheOriginalPixelsAndCanExpandAgain() throws {
+        let doc = ImageDocument(try sample(width: 60, height: 40))
+        let crop = CGRect(x: 3, y: 4, width: 20, height: 9)
+        doc.setCrop(crop)
+        let result = try doc.rendered()
+        XCTAssertEqual(result.width, 20)
+        XCTAssertEqual(result.height, 9)
+        XCTAssertEqual(try rgb(result, x: 1, y: 1), [0, 0, 255])
+        XCTAssertEqual(try rgb(result, x: 12, y: 1), [255, 255, 255])
+        var selection = CropSelection(rect: crop)
+        selection.begin(at: CGPoint(x: crop.maxX, y: crop.maxY), radius: 2, in: doc.bounds)
+        selection.update(to: CGPoint(x: 40, y: 21), in: doc.bounds)
+        selection.end()
+        doc.setCrop(selection.rect)
+        XCTAssertEqual(doc.cropRect, CGRect(x: 3, y: 4, width: 37, height: 17))
+        doc.undo()
+        XCTAssertEqual(doc.cropRect, crop)
+        doc.undo()
+        XCTAssertTrue(try doc.rendered() === doc.original)
+    }
+}

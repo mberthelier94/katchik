@@ -99,6 +99,16 @@ private struct TextLine {
     }
 }
 
+extension CGRect {
+    func constrainedOrigin(in area: CGRect) -> CGRect {
+        func shifted(_ origin: CGFloat, remaining: CGFloat, start: CGFloat) -> CGFloat {
+            min(max(origin, start + min(0, remaining)), start + max(0, remaining))
+        }
+        return CGRect(x: shifted(minX, remaining: area.width - width, start: area.minX),
+                      y: shifted(minY, remaining: area.height - height, start: area.minY), width: width, height: height)
+    }
+}
+
 struct ResizeHandle: Equatable {
     let x, y: Int
     static let corners = [Self(x: -1, y: 1), Self(x: 1, y: 1), Self(x: 1, y: -1), Self(x: -1, y: -1)]
@@ -313,12 +323,8 @@ enum Annotation: Equatable {
 
     func keptInside(_ image: CGRect) -> Self {
         let rect = bounds
-        func shift(_ start: CGFloat, length: CGFloat, limit: CGFloat) -> CGFloat {
-            let available = limit - length
-            return min(max(start, min(0, available)), max(0, available)) - start
-        }
-        return offset(dx: shift(rect.minX, length: rect.width, limit: image.width),
-                      dy: shift(rect.minY, length: rect.height, limit: image.height))
+        let fitted = rect.constrainedOrigin(in: image)
+        return offset(dx: fitted.minX - rect.minX, dy: fitted.minY - rect.minY)
     }
 
     func resized(_ handle: ResizeHandle, dx: CGFloat, dy: CGFloat, in image: CGRect) -> Self {

@@ -152,7 +152,11 @@ private struct LauncherContent: View {
         case .copy: symbol = "doc.on.doc"; subtitle = "Envoyer dans le presse-papiers"
         case .video:
             symbol = state.moviePhase == .idle ? "video" : "stop.circle.fill"
-            subtitle = state.moviePhase == .idle ? "Enregistrer dans Téléchargements" : "Enregistrement de la zone sélectionnée"
+            switch state.moviePhase {
+            case .idle: subtitle = "Enregistrer dans Téléchargements"
+            case .paused, .pausing: subtitle = "Prise en pause · Reprise depuis la barre des menus"
+            default: subtitle = "Enregistrement de la zone sélectionnée"
+            }
         }
         let recording = state.recording == action
         let keyText = recording ? "Saisir…" : (state.shortcuts[action] ?? "")

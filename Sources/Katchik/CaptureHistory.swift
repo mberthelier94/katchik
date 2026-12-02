@@ -66,6 +66,15 @@ struct CaptureRecord: Codable, Identifiable, Equatable {
     var revision = UUID()
     var movie: MovieReference?
     var pinnedAt: Date?
+    var title: String?
+    // These are derived from edits.json, the same atomic write that saves the image edits.
+    var annotationText = ""
+    var cropRect: CGRect?
+    private enum CodingKeys: String, CodingKey { case id, date, width, height, revision, movie, pinnedAt, title }
+
+    var displayTitle: String? { title ?? movie?.exportedURL.deletingPathExtension().lastPathComponent }
+    var displayWidth: Int { cropRect.map { Int($0.width) } ?? width }
+    var displayHeight: Int { cropRect.map { Int($0.height) } ?? height }
 
     var isPinned: Bool { pinnedAt != nil }
 
@@ -147,6 +156,9 @@ extension Annotation: Codable {
 
 private struct StoredEdits: Codable {
     var annotations: [Annotation] = []
+    var cropRect: CGRect?
+    var captionLinks: [StepCaption]?
+    var searchText: String?
     var undoStack: [AnnotationEdit]?
     var redoStack: [AnnotationEdit]?
     // Older files kept the removed annotations in the order they were undone.
@@ -157,7 +169,8 @@ private struct StoredEdits: Codable {
         let redo = redoStack ?? legacy.enumerated().map {
             AnnotationEdit(index: annotations.count + legacy.count - 1 - $0.offset, before: nil, after: $0.element)
         }
-        return ImageDocument(image, annotations: annotations, undoStack: undoStack, redoStack: redo)
+        return ImageDocument(image, annotations: annotations, undoStack: undoStack, redoStack: redo,
+                             cropRect: cropRect, captionLinks: captionLinks ?? [])
     }
 
     private static func data(in folder: URL) throws -> Data? {
@@ -170,6 +183,27 @@ private struct StoredEdits: Codable {
 
     static func read(from folder: URL) throws -> Self {
         try data(in: folder).map { try JSONDecoder().decode(Self.self, from: $0) } ?? Self()
+    }
+
+    static func text(in annotations: [Annotation], crop: CGRect?) -> String {
+        annotations.compactMap { annotation -> String? in
+            guard case let .text(value, _, _, _) = annotation,
+                  crop.map({ $0.intersects(annotation.bounds) }) ?? true else { return nil }
+            return value
+        }.joined(separator: "\n")
+    }
+
+    static func summarize(_ record: inout CaptureRecord, in folder: URL) throws {
+        struct Summary: Decodable { let cropRect: CGRect?; let searchText: String? }
+        struct LegacyLayers: Decodable { let annotations: [Annotation] }
+        guard record.movie == nil, let bytes = try data(in: folder) else { return }
+        let decoder = JSONDecoder()
+        let summary = try decoder.decode(Summary.self, from: bytes)
+        let bounds = CGRect(x: 0, y: 0, width: record.width, height: record.height)
+        let crop = summary.cropRect?.integral.intersection(bounds)
+        record.cropRect = crop?.isEmpty == false ? crop : nil
+        record.annotationText = try summary.searchText ?? text(in: decoder.decode(LegacyLayers.self, from: bytes).annotations,
+                                                              crop: record.cropRect)
     }
 
     static func visibleAnnotations(in folder: URL) throws -> [Annotation] {
@@ -193,8 +227,11 @@ private actor HistoryPreviews {
         try Task.checkCancellation()
         let key = "\(record.id)-\(record.revision)" as NSString
         if let hit = cache.object(forKey: key) { return hit }
+        let full = CGRect(x: 0, y: 0, width: record.width, height: record.height)
+        let crop = record.cropRect ?? full
+        let ratio = min(1, 360 / max(crop.width, crop.height))
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                        kCGImageSourceThumbnailMaxPixelSize: 360,
+                                        kCGImageSourceThumbnailMaxPixelSize: Int(ceil(max(full.width, full.height) * ratio)),
                                         kCGImageSourceShouldCacheImmediately: true]
         let filename = record.movie == nil ? "original.png" : "preview.png"
         guard let source = CGImageSourceCreateWithURL(folder.appendingPathComponent(filename) as CFURL, nil),
@@ -202,15 +239,33 @@ private actor HistoryPreviews {
         else { throw KatchikError.image }
         let annotations = record.movie == nil ? try StoredEdits.visibleAnnotations(in: folder) : []
         var image = small
-        if !annotations.isEmpty {
-            let ctx = try imageContext(width: small.width, height: small.height, colorSpace: small.colorSpace)
-            ctx.scaleBy(x: CGFloat(small.width) / CGFloat(record.width), y: CGFloat(small.height) / CGFloat(record.height))
+        if !annotations.isEmpty || crop != full {
+            let width = max(1, Int((crop.width * ratio).rounded()))
+            let height = max(1, Int((crop.height * ratio).rounded()))
+            let ctx = try imageContext(width: width, height: height, colorSpace: small.colorSpace)
+            ctx.scaleBy(x: CGFloat(width) / crop.width, y: CGFloat(height) / crop.height)
+            ctx.translateBy(x: -crop.minX, y: -crop.minY)
             let renderer = AnnotationRenderer(small, size: CGSize(width: record.width, height: record.height))
             guard renderer.draw(annotations, in: ctx), let rendered = ctx.makeImage() else { throw KatchikError.image }
             image = rendered
         }
         cache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
         return image
+    }
+}
+
+enum HistoryMediaFilter: String, CaseIterable {
+    case all = "Tout", photos = "Photos", videos = "Vidéos"
+
+    func results(in entries: [CaptureRecord], matching query: String) -> [CaptureRecord] {
+        let words = query.split(whereSeparator: { $0.isWhitespace })
+        return entries.filter { record in
+            guard self == .all || (self == .photos) == (record.movie == nil) else { return false }
+            guard !words.isEmpty else { return true }
+            let content = [record.displayTitle, record.movie?.exportedURL.lastPathComponent, record.annotationText]
+                .compactMap { $0 }.joined(separator: "\n")
+            return words.allSatisfy { content.localizedStandardContains(String($0)) }
+        }
     }
 }
 
@@ -297,7 +352,10 @@ private enum HistoryLimitError: LocalizedError {
     }
 
     nonisolated private static func metadata(in folder: URL) throws -> CaptureRecord {
-        try JSONDecoder().decode(CaptureRecord.self, from: Data(contentsOf: folder.appendingPathComponent("capture.json")))
+        var record = try JSONDecoder().decode(CaptureRecord.self, from: Data(contentsOf: folder.appendingPathComponent("capture.json")))
+        // An unreadable annotation file must not hide an otherwise valid capture from the gallery.
+        try? StoredEdits.summarize(&record, in: folder)
+        return record
     }
 
     nonisolated private static func newestFirst(_ a: CaptureRecord, _ b: CaptureRecord) -> Bool {
@@ -368,10 +426,17 @@ private enum HistoryLimitError: LocalizedError {
 
     func saveEdits(_ document: ImageDocument, for record: CaptureRecord) throws {
         guard let i = entries.firstIndex(where: { $0.id == record.id }) else { return }
-        let state = StoredEdits(annotations: document.annotations, undoStack: document.undoStack, redoStack: document.redoStack)
+        let crop = document.cropRect == document.bounds ? nil : document.cropRect
+        let text = StoredEdits.text(in: document.annotations, crop: crop)
+        let state = StoredEdits(annotations: document.annotations, cropRect: crop, captionLinks: document.captionLinks,
+                                searchText: text, undoStack: document.undoStack, redoStack: document.redoStack)
         let url = root.appendingPathComponent(record.id).appendingPathComponent("edits.json")
         try JSONEncoder().encode(state).write(to: url, options: .atomic)
-        entries[i].revision = UUID()
+        var updated = entries[i]
+        updated.cropRect = crop
+        updated.annotationText = text
+        updated.revision = UUID()
+        entries[i] = updated
     }
 
     func document(for record: CaptureRecord) throws -> ImageDocument {
@@ -394,7 +459,19 @@ private enum HistoryLimitError: LocalizedError {
         guard let index = entries.firstIndex(where: { $0.id == record.id }) else { return }
         var updated = entries[index]
         updated.pinnedAt = updated.isPinned ? nil : Date()
-        let url = root.appendingPathComponent(record.id).appendingPathComponent("capture.json")
+        try storeMetadata(updated, at: index)
+    }
+
+    func setTitle(_ title: String, for record: CaptureRecord) throws {
+        guard let index = entries.firstIndex(where: { $0.id == record.id }) else { return }
+        var updated = entries[index]
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.title = trimmed.isEmpty ? nil : trimmed
+        try storeMetadata(updated, at: index)
+    }
+
+    private func storeMetadata(_ updated: CaptureRecord, at index: Int) throws {
+        let url = root.appendingPathComponent(updated.id).appendingPathComponent("capture.json")
         try JSONEncoder().encode(updated).write(to: url, options: .atomic)
         entries[index] = updated
     }
@@ -413,7 +490,8 @@ private enum HistoryLimitError: LocalizedError {
                   let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw KatchikError.image }
             let id = "png-" + SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
             let date = try url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
-            let record = CaptureRecord(image: image, date: date.creationDate ?? date.contentModificationDate ?? Date(), id: id)
+            var record = CaptureRecord(image: image, date: date.creationDate ?? date.contentModificationDate ?? Date(), id: id)
+            record.title = url.deletingPathExtension().lastPathComponent
             let folder = root.appendingPathComponent(id)
             if FileManager.default.fileExists(atPath: folder.path) { return try Self.metadata(in: folder) }
             do { try Self.write(record, png: bytes, into: root) }

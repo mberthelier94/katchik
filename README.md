@@ -42,15 +42,19 @@ Sur l’**Accueil**, cliquez sur le raccourci d’une action pour le modifier.
 
 Cliquez avec **Étape** pour poser un numéro cerclé. Tapez aussitôt pour écrire une légende à côté du numéro, puis validez avec **Entrée**. Un autre clic pose le numéro suivant. Chaque image commence à 1. Les numéros se suivent automatiquement après la suppression d’une étape.
 
-Pour légender une étape déjà posée, cliquez sur son numéro avec **Sélection** et commencez à écrire. L’éditeur active **Texte** dès la première lettre.
+Pour légender une étape déjà posée, cliquez sur son numéro avec **Sélection** et commencez à écrire. L’éditeur active **Texte** dès la première lettre. Le numéro et sa légende se déplacent ensemble. Double-cliquez sur le texte pour le modifier. Un clic droit sur l’un des deux permet de **Dissocier la légende**. Pour rattacher un texte existant, sélectionnez-le avec l’étape puis choisissez **Lier la légende à l’étape** par clic droit.
 
-Sélectionnez une annotation pour la déplacer, la redimensionner ou la supprimer. Les poignées d’une flèche permettent d’ajuster ses deux extrémités.
+Sélectionnez une annotation pour la déplacer, la redimensionner ou la supprimer. Pour en choisir plusieurs, glissez depuis une zone vide ou faites **Maj-clic** sur chacune. Glissez ensuite le groupe pour le déplacer, ou appuyez sur **⌫** pour le supprimer. **⌘Z** annule le geste entier. Les poignées d’une flèche permettent d’ajuster ses deux extrémités.
+
+Avec **Recadrer**, tracez un nouveau cadre ou ajustez ses poignées. **Entrée** applique le cadre, **Échap** annule. Le presse-papiers, le PNG et les vignettes utilisent le cadrage choisi. Pour récupérer les marges et leurs annotations, rouvrez **Recadrer**, choisissez **Cadre original**, puis **Appliquer**.
 
 **Copier** place l’image annotée dans le presse-papiers. **Enregistrer** crée un PNG dans Téléchargements.
 
 ## Enregistrer et découper des vidéos
 
 La roue dentée de l’accueil, le menu **Réglages…** et **⌘,** ouvrent les réglages de Katchik. Dans **Vidéo**, choisissez la fréquence d’images, la résolution, le format MOV ou MP4, le codec H.264 ou HEVC, le micro et le son du Mac avant la prise. Après l’enregistrement, Katchik ouvre la vidéo dans le lecteur intégré.
+
+Pendant la prise, cliquez sur l’icône de Katchik dans la barre des menus, puis sur **Mettre la vidéo en pause**. Le chronomètre se fige et la capture de l’écran et du son s’interrompt. **Reprendre la vidéo** continue dans le même fichier. **Arrêter la vidéo** fonctionne aussi pendant une pause.
 
 Dans **Découper**, gardez un extrait ou retirez un passage au milieu de la vidéo. Prévisualisez le résultat et enregistrez une nouvelle copie. L’original reste dans Téléchargements et dans l’historique.
 
@@ -59,6 +63,8 @@ Dans **Découper**, gardez un extrait ou retirez un passage au milieu de la vid�
 Le bandeau **Captures récentes**, au bas de l’éditeur, affiche jusqu’à douze vignettes, dont celle de la capture ouverte. **Tout voir**, à côté du titre du bandeau, ouvre la galerie complète. Le bouton **Accueil**, à droite, ramène au choix du type de capture.
 
 Un clic sur l’icône de Katchik dans la barre des menus donne accès à **Accueil**, puis à **Historique des captures…**. Le bouton **Accueil** de la galerie, de l’éditeur et des réglages permet de choisir une nouvelle capture. Le raccourci **⌘N** ouvre aussi l’accueil depuis Katchik.
+
+**⌘F** ouvre la recherche dans l’historique. Tapez un ou plusieurs mots du titre ou des annotations, puis choisissez **Tout**, **Photos** ou **Vidéos**. Un clic droit sur une vignette de la galerie permet de **Modifier le titre…**. Le nom du fichier vidéo et celui des nouveaux PNG importés peuvent aussi servir à la recherche.
 
 Dans la galerie comme dans le bandeau, survolez une vignette pour afficher l’épingle en haut à gauche et la croix de suppression en haut à droite. L’épingle pleine reste visible sur les captures épinglées. Elles se retrouvent dans la section **Épinglées** en haut de la galerie. Un clic droit dans la galerie permet aussi de copier la capture ou de l’afficher dans le Finder.
 

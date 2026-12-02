@@ -513,3 +513,152 @@ extension MovieTests {
         photoEditor.close()
     }
 }
+
+@MainActor private final class FixtureMovieSegment: MovieSegment {
+    let source: URL
+    let output: URL
+    let started: () -> Void
+    private var completion: CheckedContinuation<Void, Never>?
+
+    init(source: URL, output: URL, started: @escaping () -> Void) {
+        self.source = source; self.output = output; self.started = started
+    }
+
+    func record() async throws {
+        try FileManager.default.copyItem(at: source, to: output)
+        await withCheckedContinuation { completion in
+            self.completion = completion
+            started()
+        }
+    }
+
+    func stop() { completion?.resume(); completion = nil }
+}
+
+extension MovieTests {
+    @MainActor func testPauseResumeAndStopWhilePausedFromActualMenu() async throws {
+        guard #available(macOS 15, *) else { throw XCTSkip("Vidéo disponible à partir de macOS 15") }
+        _ = NSApplication.shared
+        let fm = FileManager.default
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let downloads = root.appendingPathComponent("Sorties")
+        try fm.createDirectory(at: downloads, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("source.mp4")
+        try await Self.writeTestMovie(at: source)
+        let app = AppDelegate(downloads: { downloads }, present: { _ in })
+        let menu = app.makeStatusMenu()
+        let pause = try XCTUnwrap(menu.items.first { $0.title == "Mettre la vidéo en pause" })
+        XCTAssertTrue(pause.isHidden)
+        let destination = try MovieDestination(in: downloads, container: .mp4)
+        var intervals = 0
+        let result = Task { @MainActor in
+            try await app.recordMovie(into: destination, makeSegment: { output, started in
+                intervals += 1
+                return FixtureMovieSegment(source: source, output: output, started: started)
+            }, didStart: {})
+        }
+        func waitForAction(_ title: String) async throws {
+            for _ in 0..<150 {
+                app.menuNeedsUpdate(menu)
+                if !pause.isHidden && pause.isEnabled && pause.title == title { return }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTFail("Commande absente : \(title)")
+            throw MovieError.finalization
+        }
+        func click(_ item: NSMenuItem) throws {
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+        }
+        try await waitForAction("Mettre la vidéo en pause")
+        try click(pause)
+        try await waitForAction("Reprendre la vidéo")
+        XCTAssertEqual(intervals, 1)
+        XCTAssertTrue(try fm.contentsOfDirectory(at: downloads, includingPropertiesForKeys: nil, options: .skipsHiddenFiles).isEmpty)
+        try click(pause)
+        try await waitForAction("Mettre la vidéo en pause")
+        XCTAssertEqual(intervals, 2)
+        try click(pause)
+        try await waitForAction("Reprendre la vidéo")
+        try click(try XCTUnwrap(menu.items.first { $0.title.hasPrefix("Arrêter la vidéo") }))
+        let final = try await result.value
+        XCTAssertEqual(try fm.contentsOfDirectory(at: downloads, includingPropertiesForKeys: nil).map(\.lastPathComponent), [final.lastPathComponent])
+        let asset = AVURLAsset(url: final)
+        let duration = try await asset.load(.duration)
+        XCTAssertEqual(duration.seconds, 2, accuracy: 0.025)
+        let track = try await asset.loadTracks(withMediaType: .video).first
+        let formats = try await XCTUnwrap(track).load(.formatDescriptions)
+        XCTAssertEqual(CMFormatDescriptionGetMediaSubType(try XCTUnwrap(formats.first)), kCMVideoCodecType_H264)
+    }
+
+    func testJoinedRecordingPreservesAudioTracksAndTheirOffsets() async throws {
+        let fm = FileManager.default
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let picture = root.appendingPathComponent("picture.mp4")
+        let audioURL = root.appendingPathComponent("sound.caf")
+        try await Self.writeTestMovie(at: picture)
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        do {
+            let sound = try AVAudioFile(forWriting: audioURL, settings: format.settings)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 24_000))
+            buffer.frameLength = buffer.frameCapacity
+            let samples = try XCTUnwrap(buffer.floatChannelData).pointee
+            for i in 0..<Int(buffer.frameLength) { samples[i] = Float(sin(Double(i) * 0.1)) * 0.2 }
+            try sound.write(from: buffer)
+        }
+        let composition = AVMutableComposition()
+        let pictureAsset = AVURLAsset(url: picture), soundAsset = AVURLAsset(url: audioURL)
+        let imageTracks = try await pictureAsset.loadTracks(withMediaType: .video)
+        let audioTracks = try await soundAsset.loadTracks(withMediaType: .audio)
+        let one = CMTime(value: 1, timescale: 1)
+        let video = try XCTUnwrap(composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid))
+        try video.insertTimeRange(CMTimeRange(start: .zero, duration: one), of: XCTUnwrap(imageTracks.first), at: .zero)
+        for offset in [1, 2] {
+            let target = try XCTUnwrap(composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid))
+            try target.insertTimeRange(CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 2)),
+                                       of: XCTUnwrap(audioTracks.first), at: CMTime(value: Int64(offset), timescale: 10))
+        }
+        let segment = root.appendingPathComponent("segment.mov")
+        let writer = try XCTUnwrap(AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough))
+        try await writer.export(to: segment, as: .mov)
+        let output = root.appendingPathComponent("final.mov")
+        try await MovieJoin.write([segment, segment], to: output, as: .mov)
+        let combined = AVURLAsset(url: output)
+        let duration = try await combined.load(.duration)
+        XCTAssertEqual(duration.seconds, 2, accuracy: 0.025)
+        let tracks = try await combined.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(tracks.count, 2)
+        for (index, track) in tracks.enumerated() {
+            let pieces = try await track.load(.segments).filter { !$0.isEmpty }
+            let start = Double(index + 1) / 10
+            XCTAssertTrue(pieces.contains { abs($0.timeMapping.target.start.seconds - start) < 0.025 })
+            XCTAssertTrue(pieces.contains { abs($0.timeMapping.target.start.seconds - (1 + start)) < 0.025 })
+        }
+    }
+}
+
+extension MovieTests {
+    @MainActor func testInterruptedAssemblyKeepsEveryRecordedPart() async throws {
+        let fm = FileManager.default
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let destination = try MovieDestination(in: root, container: .mp4)
+        let good = destination.segment(1), broken = destination.segment(2)
+        try await Self.writeTestMovie(at: good)
+        let original = try Data(contentsOf: good)
+        try Data([1, 2, 3]).write(to: broken)
+        do {
+            _ = try await destination.finish([good, broken])
+            XCTFail("Un segment illisible doit interrompre l’assemblage")
+        } catch { _ = destination.recoverParts(after: error) }
+        let saved = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        XCTAssertEqual(saved.count, 1)
+        let directory = try XCTUnwrap(saved.first)
+        XCTAssertFalse(directory.lastPathComponent.hasPrefix("."))
+        XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent(good.lastPathComponent)), original)
+        XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent(broken.lastPathComponent)), Data([1, 2, 3]))
+    }
+}

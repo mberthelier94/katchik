@@ -5,13 +5,21 @@ import ScreenCaptureKit
     private let shortcuts: GlobalShortcuts
     private let defaults: UserDefaults
     private lazy var moviePreferences = MoviePreferences(defaults: defaults)
-    private var movieSession: MovieSession?
+    private var movieSession: PausableMovieSession?
     private var movieTask: Task<Void, Never>?
     private var movieDisplay: CaptureDisplay?
     private var elapsedTimer: Timer?
     private var movieStartTime: TimeInterval = 0
+    private var recordedTime: TimeInterval = 0
     private var moviePhase = MoviePhase.idle {
-        didSet { if oldValue != moviePhase { updateMovieIndicator() } }
+        didSet {
+            guard moviePhase != oldValue else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if oldValue == .recording { recordedTime += now - movieStartTime }
+            if moviePhase == .recording { movieStartTime = now }
+            if moviePhase == .idle { recordedTime = 0 }
+            updateMovieIndicator()
+        }
     }
     private let pasteboard: NSPasteboard
     private let downloads: () throws -> URL
@@ -125,6 +133,9 @@ import ScreenCaptureKit
             let item = menu.addItem(withTitle: action.title, action: #selector(menuCapture(_:)), keyEquivalent: "")
             item.target = self
             item.tag = Int(action.rawValue)
+            if action == .video {
+                menu.addItem(withTitle: "Mettre la vidéo en pause", action: #selector(toggleMoviePause), keyEquivalent: "").target = self
+            }
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: "Revenir à l’éditeur", action: #selector(showLastEditor), keyEquivalent: "").target = self
@@ -143,6 +154,11 @@ import ScreenCaptureKit
                 let suffix = shortcuts.isActive(action) ? "    \(shortcuts.shortcut(for: action).display)" : ""
                 item.title = (action == .video ? moviePhase.title : action.title) + suffix
                 item.isEnabled = action == .video ? moviePhase != .saving : !capturing
+            case #selector(toggleMoviePause):
+                item.isHidden = ![.recording, .pausing, .paused].contains(moviePhase)
+                item.isEnabled = moviePhase == .recording || moviePhase == .paused
+                item.title = moviePhase == .paused ? "Reprendre la vidéo" :
+                    (moviePhase == .pausing ? "Mise en pause…" : "Mettre la vidéo en pause")
             case #selector(showLastEditor): item.isHidden = editor == nil
             case #selector(showSettings): item.isEnabled = !capturing && !waitingToQuit
             default: break
@@ -157,20 +173,22 @@ import ScreenCaptureKit
         settingsWindow?.updateMoviePhase(moviePhase)
         guard let statusItem, let button = statusItem.button else { return }
         let filming = moviePhase != .idle
-        let symbol = filming ? "record.circle.fill" : "camera"
-        let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: filming ? moviePhase.title : "Katchik")?
+        let paused = moviePhase == .paused || moviePhase == .pausing
+        let symbol = paused ? "pause.circle.fill" : (filming ? "record.circle.fill" : "camera")
+        let description = paused ? "Vidéo en pause" : (filming ? moviePhase.title : "Katchik")
+        if let menu = statusItem.menu { menuNeedsUpdate(menu) }
+        let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: description)?
             .withSymbolConfiguration(.init(pointSize: 16, weight: .semibold))
         icon?.isTemplate = true
         button.image = icon
-        button.contentTintColor = filming ? .systemRed : nil
+        button.contentTintColor = paused ? .systemOrange : (filming ? .systemRed : nil)
         button.imagePosition = filming ? .imageLeading : .imageOnly
-        button.toolTip = filming ? moviePhase.title : "Katchik"
-        button.setAccessibilityLabel(filming ? "Katchik · " + moviePhase.title : "Katchik")
+        button.toolTip = description
+        button.setAccessibilityLabel(filming ? "Katchik · " + description : "Katchik")
         statusItem.length = filming ? NSStatusItem.variableLength : NSStatusItem.squareLength
         button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        button.title = filming ? " …" : ""
+        button.title = paused ? " " + movieTime(recordedTime) : (filming ? " …" : "")
         if moviePhase == .recording {
-            movieStartTime = ProcessInfo.processInfo.systemUptime
             updateElapsedTime()
             let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.updateElapsedTime() }
@@ -182,13 +200,21 @@ import ScreenCaptureKit
 
     private func updateElapsedTime() {
         guard moviePhase == .recording else { return }
-        statusItem?.button?.title = " " + movieTime(ProcessInfo.processInfo.systemUptime - movieStartTime)
+        statusItem?.button?.title = " " + movieTime(recordedTime + ProcessInfo.processInfo.systemUptime - movieStartTime)
+    }
+
+    @objc private func toggleMoviePause() {
+        switch moviePhase {
+        case .recording: movieSession?.pause()
+        case .paused: movieSession?.resume()
+        default: break
+        }
     }
 
     private func stopMovie() {
         switch moviePhase {
         case .selecting: selector.cancel()
-        case .starting, .recording:
+        case .starting, .recording, .pausing, .paused:
             moviePhase = .saving
             if let movieSession { movieSession.stop() } else { movieTask?.cancel() }
         case .idle, .saving: break
@@ -299,7 +325,6 @@ import ScreenCaptureKit
         let date = Date()
         movieTask = Task { [self] in
             defer {
-                movieSession = nil
                 movieDisplay = nil
                 movieTask = nil
                 moviePhase = .idle
@@ -317,13 +342,11 @@ import ScreenCaptureKit
                       let display = content.displays.first(where: { $0.displayID == region.display.id }) else { throw MovieError.display }
                 let own = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
                 let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
-                let session = try NativeMovieSession(filter: filter, configuration: region.configuration(for: settings),
-                                                     settings: settings, directory: downloads()) { [weak self] in
-                    restore(true)
-                    if self?.moviePhase == .starting { self?.moviePhase = .recording }
-                }
-                movieSession = session
-                let url = try await session.record()
+                let destination = try MovieDestination(in: downloads(), container: settings.container, date: date)
+                let url = try await recordMovie(into: destination, makeSegment: { file, started in
+                    try NativeMovieSegment(filter: filter, configuration: region.configuration(for: settings),
+                                           settings: settings, file: file, onStart: started)
+                }, didStart: { restore(true) })
                 restore(true)
                 moviePhase = .saving
                 do { try await acceptMovie(at: url, date: date) }
@@ -335,6 +358,17 @@ import ScreenCaptureKit
                 else { report(error, title: "L’enregistrement vidéo a échoué.") }
             }
         }
+    }
+
+    func recordMovie(into destination: MovieDestination, makeSegment: @escaping PausableMovieSession.MakeSegment,
+                     didStart: @escaping () -> Void) async throws -> URL {
+        let session = PausableMovieSession(destination: destination, makeSegment: makeSegment) { [weak self] phase in
+            if phase == .recording { didStart() }
+            self?.moviePhase = phase
+        }
+        movieSession = session
+        defer { movieSession = nil }
+        return try await session.record()
     }
 
     func acceptCapture(_ image: CGImage, action: CaptureAction) async {
@@ -421,6 +455,11 @@ import ScreenCaptureKit
         let url = try await MovieCutExporter.export(source: source, cut: cut, into: downloads())
         // Once the file exists in Downloads, finish adding it to history even if Cancel arrives here.
         _ = try await Task { try await self.acceptMovie(at: url, date: Date(), replacing: recordID) }.value
+    }
+
+    @objc func searchHistory() {
+        presentHistory(focusingLatest: false)
+        gallery?.focusSearch()
     }
 
     @objc func showHistory() { presentHistory(focusingLatest: false) }
@@ -635,6 +674,7 @@ import ScreenCaptureKit
         edit.addItem(withTitle: "Copier", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Coller", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Supprimer l’annotation", action: #selector(Editor.deleteAnnotation(_:)), keyEquivalent: "")
+        edit.addItem(withTitle: "Rechercher dans l’historique", action: #selector(searchHistory), keyEquivalent: "f").target = self
         edit.addItem(withTitle: "Tout sélectionner", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         return menu
     }

@@ -4,13 +4,13 @@ import Darwin
 import ScreenCaptureKit
 
 enum MoviePhase {
-    case idle, selecting, starting, recording, saving
+    case idle, selecting, starting, recording, pausing, paused, saving
 
     var title: String {
         switch self {
         case .idle: return CaptureAction.video.title
         case .selecting: return "Annuler le cadrage"
-        case .starting, .recording: return "Arrêter la vidéo"
+        case .starting, .recording, .pausing, .paused: return "Arrêter la vidéo"
         case .saving: return "Finalisation de la vidéo…"
         }
     }
@@ -70,7 +70,39 @@ struct MovieDestination {
         partial = stage.appendingPathComponent("Enregistrement").appendingPathExtension(container.rawValue)
     }
 
-    var hasBytes: Bool { ((try? partial.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 0 }
+    static func hasBytes(at url: URL) -> Bool { ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 0 }
+    var hasBytes: Bool { Self.hasBytes(at: partial) }
+
+    func segment(_ index: Int) -> URL {
+        partial.deletingLastPathComponent().appendingPathComponent(String(format: "Partie %03d", index))
+            .appendingPathExtension(partial.pathExtension)
+    }
+
+    func finish(_ parts: [URL]) async throws -> URL {
+        guard let first = parts.first, let container = MovieContainer(rawValue: partial.pathExtension) else { throw MovieError.empty }
+        if parts.count == 1 { try FileManager.default.moveItem(at: first, to: partial) }
+        else { try await MovieJoin.write(parts, to: partial, as: container.fileType) }
+        let url = try publish()
+        for part in parts { try? FileManager.default.removeItem(at: part) }
+        removeEmptyStage()
+        return url
+    }
+
+    func recoverParts(after error: Error) -> Error {
+        let stage = partial.deletingLastPathComponent()
+        let files = (try? FileManager.default.contentsOfDirectory(at: stage, includingPropertiesForKeys: nil)) ?? []
+        let parts = files.filter { $0 != partial && Self.hasBytes(at: $0) }
+        if parts.isEmpty {
+            for file in files where file != partial { try? FileManager.default.removeItem(at: file) }
+            return recover(after: error)
+        }
+        // Keep completed intervals recoverable, even if a disk error interrupts the final assembly.
+        let recovery = directory.appendingPathComponent(stem + " - parties " + UUID().uuidString.prefix(8))
+        let retained = renamex_np(stage.path, recovery.path, UInt32(RENAME_EXCL)) == 0 ? recovery : stage
+        return NSError(domain: "Katchik.Video", code: 2, userInfo: [
+            NSLocalizedDescriptionKey: "\(error.localizedDescription)\n\nLes parties enregistrées se trouvent dans \(retained.path)."
+        ])
+    }
 
     func publish(interrupted: Bool = false) throws -> URL {
         guard hasBytes else { throw MovieError.empty }
@@ -109,17 +141,12 @@ struct MovieDestination {
     }
 }
 
-@MainActor protocol MovieSession: AnyObject {
-    func stop()
-}
-
 /// ScreenCaptureKit finalizes the container asynchronously, after the last audio and video samples.
 @available(macOS 15, *)
-@MainActor final class NativeMovieSession: NSObject, MovieSession, SCStreamDelegate, SCRecordingOutputDelegate {
+@MainActor final class NativeMovieSegment: NSObject, MovieSegment, SCStreamDelegate, SCRecordingOutputDelegate {
     private let filter: SCContentFilter
     private let configuration: SCStreamConfiguration
     private let outputConfiguration: SCRecordingOutputConfiguration
-    private let destination: MovieDestination
     private let onStart: () -> Void
     private lazy var stream = SCStream(filter: filter, configuration: configuration, delegate: self)
     private lazy var output = SCRecordingOutput(configuration: outputConfiguration, delegate: self)
@@ -132,42 +159,35 @@ struct MovieDestination {
     private var deadline: Task<Void, Never>?
 
     init(filter: SCContentFilter, configuration: SCStreamConfiguration, settings: MovieSettings,
-         directory: URL, onStart: @escaping () -> Void) throws {
+         file: URL, onStart: @escaping () -> Void) throws {
         self.filter = filter
         self.configuration = configuration
         self.onStart = onStart
         let output = SCRecordingOutputConfiguration()
         guard output.availableVideoCodecTypes.contains(settings.codec.avType),
               output.availableOutputFileTypes.contains(settings.container.fileType) else { throw MovieError.unsupported }
-        destination = try MovieDestination(in: directory, container: settings.container)
-        output.outputURL = destination.partial
+        output.outputURL = file
         output.videoCodecType = settings.codec.avType
         output.outputFileType = settings.container.fileType
         outputConfiguration = output
     }
 
-    func record() async throws -> URL {
-        do {
-            guard !stopRequested else { throw CancellationError() }
-            try stream.addRecordingOutput(output)
-            Task {
-                guard !stopRequested else { finish(.failure(CancellationError())); return }
-                do {
-                    try await stream.startCapture()
-                    startedStream = true
-                    if stopRequested { stop() }
-                } catch {
-                    finish(.failure(error))
-                }
+    func record() async throws {
+        defer { stop() }
+        guard !stopRequested else { throw CancellationError() }
+        try stream.addRecordingOutput(output)
+        Task {
+            guard !stopRequested else { finish(.failure(CancellationError())); return }
+            do {
+                try await stream.startCapture()
+                startedStream = true
+                if stopRequested { stop() }
+            } catch {
+                finish(.failure(error))
             }
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                if let result { continuation.resume(with: result) } else { waiter = continuation }
-            }
-            stop()
-            return try destination.publish()
-        } catch {
-            stop()
-            throw destination.recover(after: error)
+        }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            if let result { continuation.resume(with: result) } else { waiter = continuation }
         }
     }
 

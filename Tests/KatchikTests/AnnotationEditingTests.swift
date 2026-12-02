@@ -7,13 +7,14 @@ import XCTest
     let editor: Editor
     var canvas: AnnotationCanvas { editor.canvas }
 
-    func mouse(_ type: NSEvent.EventType, _ p: CGPoint, clicks: Int = 1) {
+    func mouse(_ type: NSEvent.EventType, _ p: CGPoint, clicks: Int = 1, modifiers: NSEvent.ModifierFlags = []) {
         let window = editor.window!
         window.contentView?.layoutSubtreeIfNeeded()
         let frame = canvas.imageFrame
-        let scale = frame.width / canvas.document.bounds.width
-        let local = CGPoint(x: frame.minX + p.x * scale, y: frame.minY + p.y * scale)
-        let event = NSEvent.mouseEvent(with: type, location: canvas.convert(local, to: nil), modifierFlags: [],
+        let viewport = canvas.tool == .crop ? canvas.document.bounds : canvas.document.cropRect
+        let scale = frame.width / viewport.width
+        let local = CGPoint(x: frame.minX + (p.x - viewport.minX) * scale, y: frame.minY + (p.y - viewport.minY) * scale)
+        let event = NSEvent.mouseEvent(with: type, location: canvas.convert(local, to: nil), modifierFlags: modifiers,
                                       timestamp: 0, windowNumber: window.windowNumber, context: nil,
                                       eventNumber: 1, clickCount: clicks, pressure: 1)!
         switch type {
@@ -102,10 +103,16 @@ final class AnnotationEditingTests: XCTestCase {
 
         selectButton.performClick(nil)
         driver.click(target)
+        root.layoutSubtreeIfNeeded()
+        let initialFrame = driver.canvas.imageFrame
+        let initialCanvas = driver.canvas.frame
         XCTAssertEqual(driver.canvas.selectedIndex, 1)
         XCTAssertTrue(inspector.isHidden)
         driver.press("v", keyCode: 9)
         XCTAssertEqual(driver.canvas.tool, .text)
+        root.layoutSubtreeIfNeeded()
+        XCTAssertEqual(driver.canvas.imageFrame, initialFrame)
+        XCTAssertEqual(driver.canvas.frame, initialCanvas)
         XCTAssertEqual(textButton.state, .on)
         XCTAssertEqual(selectButton.state, .off)
         XCTAssertFalse(inspector.isHidden)
@@ -260,7 +267,7 @@ final class AnnotationEditingTests: XCTestCase {
         XCTAssertEqual(doc.annotations.count, 1)
     }
 
-    @MainActor func testSelectingTextKeepsCanvasStillUntilMouseUpAndCopyFeedbackClearsOnEdit() throws {
+    @MainActor func testSelectingTextKeepsCanvasStillAndCopyFeedbackClearsOnEdit() throws {
         _ = NSApplication.shared
         let text = Annotation.text("À corriger", CGPoint(x: 70, y: 300), red, TextFormat(size: 28))
         let doc = ImageDocument(try image(), annotations: [text])
@@ -285,7 +292,7 @@ final class AnnotationEditingTests: XCTestCase {
         root.layoutSubtreeIfNeeded()
         XCTAssertEqual(doc.annotations, [text])
         XCTAssertFalse(inspector.isHidden)
-        XCTAssertLessThan(driver.canvas.frame.height, initialHeight)
+        XCTAssertEqual(driver.canvas.frame.height, initialHeight)
         rectangle.performClick(nil)
         root.layoutSubtreeIfNeeded()
         XCTAssertTrue(inspector.isHidden)
@@ -451,5 +458,140 @@ final class AnnotationEditingTests: XCTestCase {
         XCTAssertTrue(empty.canUndo)
         empty.undo()
         XCTAssertEqual(empty.annotations.count, 1)
+    }
+}
+
+extension AnnotationEditingTests {
+    @MainActor func testCropThroughEditorClipboardFileHistoryAndOriginal() async throws {
+        _ = NSApplication.shared
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let history = CaptureHistory(directory: root.appendingPathComponent("Captures"))
+        defer { try? FileManager.default.removeItem(at: root) }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        var shown: Editor?
+        let app = AppDelegate(pasteboard: board, history: history, downloads: { root }, present: { shown = $0 as? Editor })
+        let original = try image()
+        await app.acceptCapture(original, action: .annotate)
+        let editor = try XCTUnwrap(shown)
+        defer { editor.close() }
+        let driver = CanvasDriver(editor: editor), doc = editor.canvas.document
+        let windowRoot = try XCTUnwrap(editor.window?.contentView)
+        let cropButton = try XCTUnwrap(toolbarButtons(in: windowRoot).first { $0.title == "Recadrer" })
+        let step = Annotation.step(CGPoint(x: 125, y: 120), red, 30)
+        let outside = Annotation.text("Hors cadre", CGPoint(x: 20, y: 405), red, 18)
+        doc.append(step)
+        doc.append(outside)
+        cropButton.performClick(nil)
+        driver.drag(from: .init(x: 80, y: 65), to: .init(x: 430, y: 265))
+        let crop = try XCTUnwrap(driver.canvas.cropSelection?.rect)
+        XCTAssertEqual(crop.width, 350, accuracy: 2)
+        XCTAssertEqual(crop.height, 200, accuracy: 2)
+        driver.press("\r", keyCode: 36)
+        XCTAssertEqual(doc.cropRect, crop)
+        let record = try XCTUnwrap(history.entries.first)
+        XCTAssertEqual(record.displayWidth, Int(crop.width))
+        XCTAssertEqual(record.displayHeight, Int(crop.height))
+        XCTAssertTrue(record.annotationText.isEmpty)
+        let thumbnail = try await history.thumbnail(for: record)
+        XCTAssertEqual(thumbnail.width, Int(crop.width))
+        XCTAssertEqual(thumbnail.height, Int(crop.height))
+
+        // Edit a point in original-image coordinates while the viewport begins away from (0,0).
+        driver.canvas.select(.selection)
+        driver.drag(from: CGPoint(x: 125, y: 120), to: CGPoint(x: 165, y: 145))
+        XCTAssertEqual(doc.annotations[0].bounds.midX, 165, accuracy: 1)
+        XCTAssertEqual(doc.annotations[0].bounds.midY, 145, accuracy: 1)
+        editor.copy(nil)
+        editor.saveCapture(nil)
+        let clipboard = try XCTUnwrap(board.data(forType: .png))
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first { $0.pathExtension == "png" })
+        for data in [clipboard, try Data(contentsOf: file)] {
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
+            XCTAssertEqual(bitmap.pixelsWide, Int(crop.width))
+            XCTAssertEqual(bitmap.pixelsHigh, Int(crop.height))
+            let color = try XCTUnwrap(bitmap.colorAt(x: Int(157 - crop.minX), y: Int(crop.maxY - 145))?.usingColorSpace(.sRGB))
+            XCTAssertGreaterThan(color.redComponent - color.greenComponent, 0.4)
+        }
+        let reloaded = CaptureHistory(directory: root.appendingPathComponent("Captures"))
+        try reloaded.load()
+        let reopened = try reloaded.document(for: reloaded.entries[0])
+        XCTAssertEqual(reopened.cropRect, crop)
+        XCTAssertEqual(reopened.annotations.count, 2)
+        reopened.undo()
+        reopened.undo()
+        XCTAssertEqual(reopened.cropRect, reopened.bounds)
+        XCTAssertEqual(reopened.annotations.map(\.bounds), [step.bounds, outside.bounds])
+        reopened.redo()
+        XCTAssertEqual(reopened.cropRect, crop)
+        cropButton.performClick(nil)
+        driver.canvas.restoreCropFrame()
+        driver.canvas.cancelOperation(nil)
+        XCTAssertEqual(doc.cropRect, crop)
+        cropButton.performClick(nil)
+        driver.canvas.restoreCropFrame()
+        editor.copy(nil)
+        XCTAssertEqual(doc.cropRect, doc.bounds)
+    }
+
+    @MainActor func testLinkedCaptionMarqueeShiftGroupMoveDeleteAndUndo() async throws {
+        _ = NSApplication.shared
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let history = CaptureHistory(directory: root)
+        let doc = ImageDocument(try image())
+        let record = CaptureRecord(image: doc.original)
+        try await history.archive(record, document: doc)
+        let editor = Editor(document: doc, recent: nil, pasteboard: .withUniqueName(), downloads: { root })
+        defer { editor.close() }
+        editor.onDocumentChange = { try history.saveEdits($0, for: record) }
+        let driver = CanvasDriver(editor: editor), canvas = editor.canvas
+        let step = CGPoint(x: 110, y: 100)
+        canvas.select(.step)
+        driver.click(step)
+        driver.press("v", keyCode: 9)
+        let text = try XCTUnwrap(canvas.subviews.compactMap { $0 as? NSTextField }.first)
+        if let field = text.currentEditor() { field.string = "Vérifier" } else { text.stringValue = "Vérifier" }
+        canvas.finishText()
+        doc.append(.outline(.rectangle, CGRect(x: 155, y: 190, width: 40, height: 35), red, 4))
+        doc.append(.blur(CGRect(x: 420, y: 220, width: 35, height: 30)))
+        let old = doc.annotations.map(\.bounds)
+        XCTAssertEqual(doc.link(at: 0), StepCaption(step: 0, caption: 1))
+        canvas.select(.selection)
+        driver.drag(from: CGPoint(x: 60, y: 60), to: CGPoint(x: 210, y: 250))
+        XCTAssertEqual(canvas.selectedIndices, IndexSet(0...2))
+        driver.mouse(.leftMouseDown, CGPoint(x: 435, y: 234), modifiers: .shift)
+        driver.mouse(.leftMouseUp, CGPoint(x: 435, y: 234), modifiers: .shift)
+        XCTAssertEqual(canvas.selectedIndices, IndexSet(0...3))
+        driver.mouse(.leftMouseDown, CGPoint(x: 435, y: 234), modifiers: .shift)
+        driver.mouse(.leftMouseUp, CGPoint(x: 435, y: 234), modifiers: .shift)
+        XCTAssertEqual(canvas.selectedIndices, IndexSet(0...2))
+        let depth = doc.undoStack.count
+        driver.drag(from: step, to: CGPoint(x: 145, y: 117))
+        XCTAssertEqual(doc.undoStack.count, depth + 1)
+        let moved = doc.annotations.map(\.bounds)
+        for i in 0..<3 {
+            XCTAssertEqual(moved[i].midX - old[i].midX, 35, accuracy: 0.01)
+            XCTAssertEqual(moved[i].midY - old[i].midY, 17, accuracy: 0.01)
+        }
+        XCTAssertEqual(old[3], moved[3])
+        driver.press("\u{7f}", keyCode: 51)
+        XCTAssertEqual(doc.annotations.map(\.tool), [.blur])
+        doc.undo()
+        XCTAssertEqual(doc.annotations.map(\.bounds), moved)
+        let reloaded = try history.document(for: record)
+        XCTAssertEqual(reloaded.captionLinks, [StepCaption(step: 0, caption: 1)])
+        reloaded.undo()
+        XCTAssertEqual(reloaded.annotations.map(\.bounds), old)
+        reloaded.remove(at: 0)
+        XCTAssertEqual(reloaded.annotations.map(\.tool), [.rectangle, .blur])
+        reloaded.undo()
+        reloaded.detachCaption(at: 1)
+        reloaded.replace(at: 0, with: reloaded.annotations[0].offset(dx: 30, dy: 0))
+        XCTAssertEqual(reloaded.annotations[1].bounds, old[1])
+        reloaded.attachCaption(StepCaption(step: 0, caption: 1))
+        XCTAssertEqual(reloaded.link(at: 1)?.step, 0)
+        reloaded.undo()
+        XCTAssertTrue(reloaded.captionLinks.isEmpty)
     }
 }
