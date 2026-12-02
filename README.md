@@ -18,8 +18,8 @@ Katchik est un outil natif léger pour capturer une fenêtre ou une zone, annote
       <sub>Un raccourci pour cadrer, annoter ou copier.</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/reglages-video.png" alt="Réglages de résolution, fréquence, microphone et son interne" />
-      <sub>Des réglages vidéo séparés de l’accueil.</sub>
+      <img src="docs/screenshots/reglages.png" alt="Fenêtre Réglages de Katchik avec les sections Vidéo et Historique" />
+      <sub>La vidéo et l’historique sur un seul écran.</sub>
     </td>
   </tr>
 </table>
@@ -50,7 +50,7 @@ Sélectionnez une annotation pour la déplacer, la redimensionner ou la supprime
 
 ## Enregistrer et découper des vidéos
 
-Les réglages vidéo comprennent la fréquence d’images, la résolution, MOV ou MP4, H.264 ou HEVC, le micro et le son du Mac. Le choix du micro se fait avant chaque prise. Après l’enregistrement, Katchik ouvre la vidéo dans le lecteur intégré.
+La roue dentée de l’accueil, le menu **Réglages…** et **⌘,** ouvrent les réglages de Katchik. Dans **Vidéo**, choisissez la fréquence d’images, la résolution, le format MOV ou MP4, le codec H.264 ou HEVC, le micro et le son du Mac avant la prise. Après l’enregistrement, Katchik ouvre la vidéo dans le lecteur intégré.
 
 Dans **Découper**, gardez un extrait ou retirez un passage au milieu de la vidéo. Prévisualisez le résultat et enregistrez une nouvelle copie. L’original reste dans Téléchargements et dans l’historique.
 
@@ -62,9 +62,11 @@ Un clic sur l’icône de Katchik dans la barre des menus donne accès à **Accu
 
 Dans la galerie comme dans le bandeau, survolez une vignette pour afficher l’épingle en haut à gauche et la croix de suppression en haut à droite. L’épingle pleine reste visible sur les captures épinglées. Elles se retrouvent dans la section **Épinglées** en haut de la galerie. Un clic droit dans la galerie permet aussi de copier la capture ou de l’afficher dans le Finder.
 
-La croix et la commande **Placer dans la corbeille** déplacent la photo archivée ou le fichier vidéo dans la corbeille du Mac. Vous pouvez les y récupérer depuis le Finder.
+La croix demande confirmation avant de retirer la capture de l’historique. Pour une photo, l’original archivé et ses annotations vont dans la corbeille du Mac. Un PNG enregistré dans Téléchargements est une copie indépendante. Pour une vidéo, le fichier vidéo lui-même va dans la corbeille. Vous pouvez les récupérer depuis le Finder.
 
-Dans **Historique › Réglages…**, choisissez le nombre maximal de captures à conserver ou **Illimité**. Par défaut, les photos et vidéos partagent 200 places, épingles comprises. Lors d’un nouvel ajout, les captures les plus anciennes vont à la corbeille. Si une nouvelle limite impose une suppression immédiate, Katchik indique le nombre de photos et de vidéos à mettre à la corbeille et vous demande de confirmer.
+Cochez **Ne plus demander** au moment de confirmer une suppression pour désactiver la question. Pour la réactiver, cochez **Demander confirmation quand je supprime une capture** dans **Réglages › Historique**. La roue dentée de la galerie ouvre directement cette section.
+
+Dans **Réglages › Historique**, choisissez le nombre maximal de captures à conserver ou **Illimité**. Par défaut, les photos et vidéos partagent 200 places, épingles comprises. Lors d’un nouvel ajout, les captures les plus anciennes vont à la corbeille. Si une nouvelle limite impose une suppression immédiate, Katchik indique toujours le nombre de photos et de vidéos concernées et vous demande de confirmer.
 
 ## Compatibilité
 

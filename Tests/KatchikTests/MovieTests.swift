@@ -107,13 +107,16 @@ final class MovieTests: XCTestCase {
 
     @MainActor func testVideoInGalleryAfterRelaunchAndMixedFilmstrip() async throws {
         let fm = FileManager.default
+        let suite = "KatchikTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: root) }
         let url = root.appendingPathComponent("Mire.mp4")
         try await Self.writeTestMovie(at: url)
         let library = root.appendingPathComponent("Historique")
-        let history = CaptureHistory(directory: library)
+        let history = CaptureHistory(directory: library, defaults: defaults)
         let record = try await history.archiveMovie(at: url, date: Date())
         let movie = try XCTUnwrap(record.movie)
         XCTAssertEqual([record.width, record.height], [96, 64])
@@ -125,7 +128,7 @@ final class MovieTests: XCTestCase {
         try await history.archive(photo, document: ImageDocument(poster))
         let trash = root.appendingPathComponent("Corbeille")
         try fm.createDirectory(at: trash, withIntermediateDirectories: false)
-        let reloaded = CaptureHistory(directory: library, trashItem: { url in
+        let reloaded = CaptureHistory(directory: library, defaults: defaults, trashItem: { url in
             let destination = trash.appendingPathComponent(url.lastPathComponent)
             try fm.moveItem(at: url, to: destination)
             return destination
@@ -142,12 +145,12 @@ final class MovieTests: XCTestCase {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         var gallery: HistoryWindow?
-        let delegate = AppDelegate(pasteboard: board, history: reloaded, downloads: { root },
+        let delegate = AppDelegate(defaults: defaults, pasteboard: board, history: reloaded, downloads: { root },
                                    present: { gallery = $0 as? HistoryWindow })
         delegate.showHistory()
         let galleryView = try XCTUnwrap(gallery?.window?.contentView as? NSHostingView<HistoryGallery>)
         galleryView.rootView.togglePin(record)
-        let pinned = CaptureHistory(directory: library)
+        let pinned = CaptureHistory(directory: library, defaults: defaults)
         try pinned.load()
         XCTAssertEqual(pinned.entries.filter(\.isPinned).map(\.id), [record.id])
         galleryView.rootView.copy(record)
@@ -155,6 +158,9 @@ final class MovieTests: XCTestCase {
         XCTAssertEqual(pasted.resolvingSymlinksInPath().path, moved.resolvingSymlinksInPath().path)
         let bytes = try Data(contentsOf: moved)
         galleryView.rootView.remove(record)
+        XCTAssertTrue(fm.fileExists(atPath: moved.path))
+        try await answerTrashConfirmation(in: try XCTUnwrap(gallery?.window), button: "Placer dans la corbeille",
+                                         expectedDetail: moved.lastPathComponent)
         XCTAssertFalse(fm.fileExists(atPath: moved.path))
         XCTAssertEqual(try Data(contentsOf: trash.appendingPathComponent(moved.lastPathComponent)), bytes)
         XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: trash.path)), [moved.lastPathComponent, record.id])

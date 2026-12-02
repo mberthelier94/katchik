@@ -303,8 +303,8 @@ struct HistoryGallery: View {
                 .accessibilityLabel("Importer des captures PNG")
                 .help("Importer des captures PNG")
                 Button(action: showSettings) { Image(systemName: "gearshape") }
-                    .accessibilityLabel("Réglages de l’historique")
-                    .help("Réglages de l’historique")
+                    .accessibilityLabel("Réglages de Katchik, section Historique")
+                    .help("Ouvrir les réglages à la section Historique")
             }
             .buttonStyle(HeaderButtonStyle())
             .fixedSize()

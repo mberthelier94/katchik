@@ -4,6 +4,25 @@ import SwiftUI
 import XCTest
 @testable import Katchik
 
+extension XCTestCase {
+    @MainActor func answerTrashConfirmation(in parent: NSWindow, button title: String, skipNext: Bool = false,
+                                             expectedDetail: String) async throws {
+        let sheet = try XCTUnwrap(parent.attachedSheet)
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let views = descendants(try XCTUnwrap(sheet.contentView))
+        let buttons = views.compactMap { $0 as? NSButton }
+        let labels = views.compactMap { ($0 as? NSTextField)?.stringValue }
+        XCTAssertTrue(labels.contains { $0.contains(expectedDetail) }, "\(labels)")
+        let checkbox = try XCTUnwrap(buttons.first { $0.title == "Ne plus demander" })
+        XCTAssertEqual(checkbox.state, .off)
+        if skipNext { checkbox.state = .on }
+        let action = try XCTUnwrap(buttons.first { $0.title == title })
+        let closed = expectation(forNotification: NSWindow.didEndSheetNotification, object: parent)
+        action.performClick(nil)
+        await fulfillment(of: [closed], timeout: 3)
+    }
+}
+
 final class HistoryTests: XCTestCase {
     private func image(_ width: Int = 960) throws -> CGImage {
         let ctx = try imageContext(width: width, height: 480, colorSpace: nil)
@@ -95,16 +114,22 @@ final class HistoryTests: XCTestCase {
         defer { try? fm.removeItem(at: root) }
         let trash = root.appendingPathComponent("Corbeille")
         try fm.createDirectory(at: trash, withIntermediateDirectories: true)
-        let history = CaptureHistory(directory: root.appendingPathComponent("Captures"), trashItem: { url in
+        let suite = "KatchikTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = root.appendingPathComponent("Captures")
+        let history = CaptureHistory(directory: folder, defaults: defaults, trashItem: { url in
             let destination = trash.appendingPathComponent(url.lastPathComponent)
             try fm.moveItem(at: url, to: destination)
             return destination
         })
         let document = ImageDocument(try image(12))
+        let exported = try ImageOutput.save(document.original, into: root)
+        let exportedBytes = try Data(contentsOf: exported)
         let records = (1...3).map { CaptureRecord(image: document.original, date: Date(timeIntervalSince1970: Double($0))) }
         for record in records { try await history.archive(record, document: document) }
         var shown: NSWindowController?
-        let app = AppDelegate(history: history, present: { shown = $0 })
+        let app = AppDelegate(defaults: defaults, history: history, present: { shown = $0 })
         app.openRecord(records[1])
         let editor = try XCTUnwrap(shown as? Editor)
         let window = try XCTUnwrap(editor.window)
@@ -114,9 +139,19 @@ final class HistoryTests: XCTestCase {
         XCTAssertEqual(editor.historyID, records[1].id)
         strip.rootView.togglePin(records[2])
         XCTAssertTrue(history.entries.filter(\.isPinned).isEmpty)
+        XCTAssertTrue(history.confirmsManualDeletion)
         strip.rootView.remove(records[2])
+        XCTAssertEqual(history.entries.count, 3)
+        try await answerTrashConfirmation(in: window, button: "Annuler", skipNext: true, expectedDetail: "original archivé")
+        XCTAssertEqual(history.entries.count, 3)
+        XCTAssertTrue(history.confirmsManualDeletion)
+        strip.rootView.remove(records[2])
+        try await answerTrashConfirmation(in: window, button: "Placer dans la corbeille", skipNext: true, expectedDetail: "original archivé")
+        XCTAssertFalse(history.confirmsManualDeletion)
+        XCTAssertFalse(CaptureHistory(directory: folder, defaults: defaults).confirmsManualDeletion)
         XCTAssertEqual(editor.historyID, records[1].id)
         strip.rootView.remove(records[1])
+        XCTAssertNil(window.attachedSheet)
         XCTAssertEqual(editor.historyID, records[0].id)
         XCTAssertIdentical(editor.window, window)
         strip.rootView.showHome()
@@ -126,9 +161,54 @@ final class HistoryTests: XCTestCase {
         let grid = try XCTUnwrap(gallery.window?.contentView as? NSHostingView<HistoryGallery>)
         grid.rootView.showHome()
         XCTAssertIdentical(shown, home)
+        history.confirmsManualDeletion = true
         strip.rootView.remove(records[0])
+        try await answerTrashConfirmation(in: window, button: "Placer dans la corbeille", expectedDetail: "original archivé")
         XCTAssertTrue(history.entries.isEmpty)
         XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: trash.path)), Set(records.map(\.id)))
+        XCTAssertEqual(try Data(contentsOf: exported), exportedBytes)
+        XCTAssertTrue(CaptureHistory(directory: folder, defaults: defaults).confirmsManualDeletion)
+    }
+
+    @MainActor func testMenuAndGalleryOpenTheSameSettingsWindow() throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let suite = "KatchikTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = CaptureHistory(directory: folder, defaults: defaults)
+        var shown: NSWindowController?
+        let app = AppDelegate(defaults: defaults, history: history, present: { shown = $0 })
+        let items = app.makeStatusMenu().items.filter { $0.title.hasPrefix("Réglages") }
+        XCTAssertEqual(items.map(\.title), ["Réglages…"])
+        let main = try XCTUnwrap(app.makeMainMenu().items.first?.submenu)
+        let shortcut = try XCTUnwrap(main.items.first { $0.keyEquivalent == "," })
+        XCTAssertEqual(shortcut.action, items.first?.action)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(shortcut.action), to: shortcut.target, from: shortcut))
+        let settings = try XCTUnwrap(shown as? SettingsWindow)
+        let host = try XCTUnwrap(settings.window?.contentView as? NSHostingView<KatchikSettingsView>)
+        XCTAssertEqual(host.rootView.destination, .top)
+        XCTAssertIdentical(host.rootView.history, history)
+        XCTAssertEqual(host.rootView.movie != nil, CaptureAction.available.contains(.video))
+        app.showHistory()
+        let gallery = try XCTUnwrap(shown as? HistoryWindow)
+        let grid = try XCTUnwrap(gallery.window?.contentView as? NSHostingView<HistoryGallery>)
+        grid.rootView.showSettings()
+        XCTAssertIdentical(shown, settings)
+        XCTAssertEqual(host.rootView.destination, .history)
+        app.showSettings()
+        XCTAssertIdentical(shown, settings)
+        XCTAssertEqual(host.rootView.destination, .top)
+        settings.updateMoviePhase(.recording)
+        XCTAssertTrue(host.rootView.movieBusy)
+        settings.updateMoviePhase(.idle)
+        XCTAssertFalse(host.rootView.movieBusy)
+        settings.close()
+        app.showSettings()
+        XCTAssertFalse(shown === settings)
+        shown?.close()
+        gallery.close()
     }
 
     @MainActor func testRecentTrayIncludesCurrentCaptureDuringWritingAndWhenOlderThanTwelve() async throws {

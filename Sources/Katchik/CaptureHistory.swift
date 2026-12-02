@@ -241,11 +241,15 @@ private enum HistoryLimitError: LocalizedError {
 @MainActor final class CaptureHistory: ObservableObject {
     static let defaultMaximum = 200
     private static let maximumKey = "historyMaximum"
+    private static let confirmDeletionKey = "confirmCaptureDeletion"
 
     @Published private(set) var entries: [CaptureRecord] = []
     @Published private(set) var loadNotice: String?
     @Published private(set) var limitNotice: String?
     @Published private(set) var maximum: Int?
+    @Published var confirmsManualDeletion: Bool {
+        didSet { defaults.set(confirmsManualDeletion, forKey: Self.confirmDeletionKey) }
+    }
     var onTrim: ((Set<String>) -> Void)?
     private let root: URL
     private let defaults: UserDefaults
@@ -266,6 +270,7 @@ private enum HistoryLimitError: LocalizedError {
         root = directory
         self.defaults = defaults
         self.trashItem = trashItem
+        confirmsManualDeletion = defaults.object(forKey: Self.confirmDeletionKey) as? Bool ?? true
         let saved = defaults.object(forKey: Self.maximumKey) as? Int ?? Self.defaultMaximum
         maximum = saved == 0 ? nil : (saved > 0 ? saved : Self.defaultMaximum)
     }

@@ -1,18 +1,16 @@
 import AppKit
 import SwiftUI
 
-@MainActor private struct HistorySettingsView: View {
+@MainActor struct HistorySettingsView: View {
     @ObservedObject var history: CaptureHistory
-    let showHome: () -> Void
     @State private var unlimited: Bool
     @State private var number: String
     @State private var review: HistoryLimitChange?
     @State private var confirming = false
     @State private var problem: String?
 
-    init(history: CaptureHistory, showHome: @escaping () -> Void) {
+    init(history: CaptureHistory) {
         self.history = history
-        self.showHome = showHome
         _unlimited = State(initialValue: history.maximum == nil)
         _number = State(initialValue: String(history.maximum ?? CaptureHistory.defaultMaximum))
     }
@@ -31,64 +29,57 @@ import SwiftUI
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 23, weight: .medium))
-                    .foregroundStyle(Color(nsColor: AppPalette.accent))
-                    .frame(width: 46, height: 46)
-                    .background(Color(nsColor: AppPalette.accentWash), in: RoundedRectangle(cornerRadius: 12))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Réglages de l’historique")
-                        .font(.system(size: 23, weight: .bold, design: .rounded))
-                    Text("\(quantity(history.entries.count, "capture", "captures")) dans l’historique")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 12) {
+            SettingsSectionHeader(title: "Historique", symbol: "clock.arrow.circlepath",
+                                  detail: quantity(history.entries.count, "capture", "captures"))
+            HStack {
+                Text("Conservation des captures")
+                Spacer()
+                Picker("Conservation des captures", selection: $unlimited) {
+                    Text("Avec limite").tag(false)
+                    Text("Illimité").tag(true)
                 }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 172)
             }
-            Picker("Conservation des captures", selection: $unlimited) {
-                Text("Avec limite").tag(false)
-                Text("Illimité").tag(true)
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
             if !unlimited {
-                LabeledContent("Nombre maximum de captures") {
+                HStack {
+                    Text("Nombre maximum de captures")
+                    Spacer()
                     TextField("Nombre maximum de captures", text: $number)
                         .labelsHidden()
                         .multilineTextAlignment(.trailing)
                         .frame(width: 94)
+                        .onSubmit(requestChange)
                 }
             }
-            if !unlimited, proposedMaximum == nil {
-                Text("Saisissez un nombre entier supérieur à zéro.")
-                    .font(.caption).foregroundStyle(Color(nsColor: .systemRed))
-            } else {
-                Text(unlimited ? "L’historique conserve toutes les captures." :
-                        "Au-delà de la limite, les photos et vidéos les plus anciennes vont à la corbeille. Les épingles comptent dans le total.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .center, spacing: 14) {
+                if !unlimited, proposedMaximum == nil {
+                    Text("Saisissez un nombre entier supérieur à zéro.")
+                        .font(.caption).foregroundStyle(Color(nsColor: .systemRed))
+                } else {
+                    Text(unlimited ? "L’historique conserve toutes les captures." :
+                            "Au-delà de la limite, les photos et vidéos les plus anciennes vont à la corbeille. Les épingles comptent dans le total.")
+                        .font(.caption).foregroundStyle(Color(nsColor: AppPalette.secondary))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Button("Appliquer la limite", action: requestChange)
+                    .disabled(!canApply)
             }
             if let notice = problem ?? history.limitNotice {
                 Text(notice).font(.caption).foregroundStyle(Color(nsColor: .systemRed))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Divider()
-            HStack {
-                HomeButton(action: showHome)
-                Spacer()
-                Button("Appliquer", action: requestChange)
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color(nsColor: AppPalette.accent))
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!canApply)
-            }
+            Toggle("Demander confirmation quand je supprime une capture", isOn: $history.confirmsManualDeletion)
+                .toggleStyle(.checkbox)
         }
-        .padding(22)
-        .frame(width: 460)
-        .foregroundStyle(Color(nsColor: AppPalette.text))
-        .background(Color(nsColor: AppPalette.paper))
-        .environment(\.locale, Locale(identifier: "fr_FR"))
+        .onAppear {
+            do { try history.load() }
+            catch { problem = error.localizedDescription }
+        }
         .onChange(of: number) { _, _ in problem = nil }
         .onChange(of: unlimited) { _, _ in problem = nil }
         .alert("Placer \(quantity(review?.removals.count ?? 0, "capture", "captures")) dans la corbeille ?",
@@ -120,7 +111,7 @@ import SwiftUI
     private func apply(_ change: HistoryLimitChange) {
         do {
             guard try history.applyLimit(change) else {
-                problem = "L’historique a changé. Cliquez à nouveau sur Appliquer pour vérifier les captures concernées."
+                problem = "L’historique a changé. Cliquez à nouveau sur « Appliquer la limite » pour vérifier les captures concernées."
                 return
             }
             if let maximum = change.maximum { number = String(maximum) }
@@ -145,22 +136,4 @@ import SwiftUI
     private func quantity(_ count: Int, _ singular: String, _ plural: String) -> String {
         "\(count.formatted(.number.locale(Locale(identifier: "fr_FR")))) \(count > 1 ? plural : singular)"
     }
-}
-
-@MainActor final class HistorySettingsWindow: NSWindowController {
-    init(history: CaptureHistory, showHome: @escaping () -> Void) {
-        let host = NSHostingController(rootView: HistorySettingsView(history: history, showHome: showHome))
-        let window = NSWindow(contentViewController: host)
-        window.styleMask = [.titled, .closable, .miniaturizable]
-        window.title = "Réglages de l’historique · Katchik"
-        window.titleVisibility = .hidden
-        window.backgroundColor = AppPalette.paper
-        window.titlebarAppearsTransparent = true
-        window.isReleasedWhenClosed = false
-        super.init(window: window)
-        window.center()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
 }

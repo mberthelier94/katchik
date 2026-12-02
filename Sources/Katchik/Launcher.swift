@@ -21,6 +21,7 @@ struct HomeButton: View {
 struct HeaderButtonStyle: ButtonStyle {
     var prominent = false
     @Environment(\.controlSize) private var controlSize
+    @Environment(\.isEnabled) private var isEnabled
     @State private var hovered = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -37,6 +38,7 @@ struct HeaderButtonStyle: ButtonStyle {
                 if !prominent { shape.strokeBorder(Color(nsColor: AppPalette.line)) }
             }
             .contentShape(shape)
+            .opacity(isEnabled ? 1 : 0.5)
             .onHover { hovered = $0 }
     }
 }
@@ -66,7 +68,7 @@ private struct LauncherContent: View {
     let changeShortcut: (CaptureAction) -> Void
     let history: () -> Void
     let access: () -> Void
-    let movieOptions: () -> Void
+    let settings: () -> Void
     private let ink = Color(nsColor: AppPalette.text)
     private let secondary = Color(nsColor: AppPalette.secondary)
     private let accent = Color(nsColor: AppPalette.accent)
@@ -86,15 +88,12 @@ private struct LauncherContent: View {
                 }
                 .buttonStyle(HeaderButtonStyle())
                 .help("Ouvrir l’historique des captures (⌘Y)")
-                if CaptureAction.available.contains(.video) {
-                    Button(action: movieOptions) {
-                        Image(systemName: "gearshape").font(.system(size: 15, weight: .medium))
-                            .frame(width: 32, height: 32)
-                    }
-                    .buttonStyle(LauncherButtonStyle(tint: ink))
-                    .accessibilityLabel("Réglages vidéo").help("Réglages vidéo (⌘,)")
-                    .disabled(state.moviePhase != .idle)
+                Button(action: settings) {
+                    Image(systemName: "gearshape").font(.system(size: 15, weight: .medium))
+                        .frame(width: 32, height: 32)
                 }
+                .buttonStyle(LauncherButtonStyle(tint: ink))
+                .accessibilityLabel("Réglages").help("Réglages de Katchik (⌘,)")
             }
             if !state.granted {
                 HStack(spacing: 10) {
@@ -202,7 +201,7 @@ final class Launcher: NSWindowController, NSWindowDelegate {
     var onCapture: ((CaptureAction) -> Void)?
     var onHistory: (() -> Void)?
     var onScreenAccess: (() -> Void)?
-    var onMovieOptions: (() -> Void)?
+    var onSettings: (() -> Void)?
 
     init(shortcuts: LauncherShortcuts) {
         self.shortcuts = shortcuts
@@ -221,7 +220,7 @@ final class Launcher: NSWindowController, NSWindowDelegate {
                                       changeShortcut: { [weak self] action in self?.changeShortcut(action) },
                                       history: { [weak self] in self?.onHistory?() },
                                       access: { [weak self] in self?.onScreenAccess?() },
-                                      movieOptions: { [weak self] in self?.onMovieOptions?() })
+                                      settings: { [weak self] in self?.onSettings?() })
         let host = NSHostingView(rootView: content)
         host.sizingOptions = []
         window.contentView = host

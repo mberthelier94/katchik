@@ -5,7 +5,6 @@ import ScreenCaptureKit
     private let shortcuts: GlobalShortcuts
     private let defaults: UserDefaults
     private lazy var moviePreferences = MoviePreferences(defaults: defaults)
-    private var movieSettingsWindow: MovieSettingsWindow?
     private var movieSession: MovieSession?
     private var movieTask: Task<Void, Never>?
     private var movieDisplay: CaptureDisplay?
@@ -19,7 +18,7 @@ import ScreenCaptureKit
     private let history: CaptureHistory
     private let present: @MainActor (NSWindowController) -> Void
     private var gallery: HistoryWindow?
-    private var historySettingsWindow: HistorySettingsWindow?
+    private var settingsWindow: SettingsWindow?
     private var editor: CaptureEditorWindow?
     private var exportingMovies: Set<String> = []
     private var pendingArchives = 0
@@ -48,7 +47,7 @@ import ScreenCaptureKit
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        installMainMenu()
+        NSApp.mainMenu = makeMainMenu()
         shortcuts.onPress = { [weak self] action in
             guard let self else { return }
             if self.launcher.recording != nil { self.launcher.receive(self.shortcuts.shortcut(for: action)) }
@@ -57,7 +56,7 @@ import ScreenCaptureKit
         shortcuts.start()
         launcher.onCapture = { [weak self] action in self?.capture(action) }
         launcher.onHistory = { [weak self] in self?.showHistory() }
-        launcher.onMovieOptions = { [weak self] in self?.showMovieOptions() }
+        launcher.onSettings = { [weak self] in self?.showSettings() }
         launcher.onScreenAccess = { [weak self] in
             guard let self else { return }
             if !CGPreflightScreenCaptureAccess(), CGRequestScreenCaptureAccess() {
@@ -129,10 +128,7 @@ import ScreenCaptureKit
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: "Revenir à l’éditeur", action: #selector(showLastEditor), keyEquivalent: "").target = self
-        if CaptureAction.available.contains(.video) {
-            menu.addItem(withTitle: "Réglages vidéo…", action: #selector(showMovieOptions), keyEquivalent: "").target = self
-        }
-        menu.addItem(withTitle: "Réglages de l’historique…", action: #selector(showHistorySettings), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Réglages…", action: #selector(showSettings), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quitter Katchik", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menuNeedsUpdate(menu)
@@ -148,8 +144,7 @@ import ScreenCaptureKit
                 item.title = (action == .video ? moviePhase.title : action.title) + suffix
                 item.isEnabled = action == .video ? moviePhase != .saving : !capturing
             case #selector(showLastEditor): item.isHidden = editor == nil
-            case #selector(showMovieOptions): item.isEnabled = moviePhase == .idle && !capturing
-            case #selector(showHistorySettings): item.isEnabled = !capturing
+            case #selector(showSettings): item.isEnabled = !capturing && !waitingToQuit
             default: break
             }
         }
@@ -159,6 +154,7 @@ import ScreenCaptureKit
         elapsedTimer?.invalidate()
         elapsedTimer = nil
         launcher.showMoviePhase(moviePhase)
+        settingsWindow?.updateMoviePhase(moviePhase)
         guard let statusItem, let button = statusItem.button else { return }
         let filming = moviePhase != .idle
         let symbol = filming ? "record.circle.fill" : "camera"
@@ -187,17 +183,6 @@ import ScreenCaptureKit
     private func updateElapsedTime() {
         guard moviePhase == .recording else { return }
         statusItem?.button?.title = " " + movieTime(ProcessInfo.processInfo.systemUptime - movieStartTime)
-    }
-
-    @objc private func showMovieOptions() {
-        guard CaptureAction.available.contains(.video), moviePhase == .idle, !capturing else { return }
-        if let existing = movieSettingsWindow, existing.window?.isVisible == true { present(existing); return }
-        moviePreferences.refreshDevices()
-        let shortcut = shortcuts.isActive(.video) ? shortcuts.shortcut(for: .video).display : ""
-        let options = MovieSettingsWindow(preferences: moviePreferences, shortcut: shortcut,
-                                          showHome: { [weak self] in self?.showLauncher() }) { [weak self] in self?.capture(.video) }
-        movieSettingsWindow = options
-        present(options)
     }
 
     private func stopMovie() {
@@ -254,8 +239,7 @@ import ScreenCaptureKit
         let windows = NSApp.orderedWindows.filter { window in
             window.isVisible && !window.isMiniaturized && window.isOnActiveSpace &&
                 (window === launcher.window || window === gallery?.window ||
-                 window === editor?.window || window === movieSettingsWindow?.window ||
-                 window === historySettingsWindow?.window || window is NSColorPanel)
+                 window === editor?.window || window === settingsWindow?.window || window is NSColorPanel)
         }
         (editor as? MovieEditor)?.playback.player.pause()
         for window in windows { window.orderOut(nil) }
@@ -390,7 +374,7 @@ import ScreenCaptureKit
         RecentCaptures(history: history, current: record, original: original,
                        open: { [weak self] in self?.openRecord($0) },
                        togglePin: { [weak self] in self?.togglePin($0) },
-                       remove: { [weak self] in self?.removeRecord($0, fromRecent: true) },
+                       remove: { [weak self] in self?.requestRemoval($0, fromRecent: true) },
                        showHome: { [weak self] in self?.showLauncher() },
                        showAll: { [weak self] in self?.showHistory() })
     }
@@ -451,10 +435,10 @@ import ScreenCaptureKit
                                       copy: { [weak self] in self?.copyRecord($0) },
                                       reveal: { [weak self] in self?.revealRecord($0) },
                                       togglePin: { [weak self] in self?.togglePin($0) },
-                                      remove: { [weak self] in self?.removeRecord($0) },
+                                      remove: { [weak self] in self?.requestRemoval($0) },
                                       importImages: { [weak self] in self?.chooseImages() },
                                       showHome: { [weak self] in self?.showLauncher() },
-                                      showSettings: { [weak self] in self?.showHistorySettings() })
+                                      showSettings: { [weak self] in self?.presentSettings(.history) })
             gallery = HistoryWindow(gallery: view)
         }
         if let gallery {
@@ -463,19 +447,27 @@ import ScreenCaptureKit
         }
     }
 
-    @objc func showHistorySettings() {
+    @objc func showSettings() { presentSettings(.top) }
+
+    private func presentSettings(_ destination: SettingsDestination) {
         guard !capturing, !waitingToQuit else { return }
-        if let options = historySettingsWindow, options.window?.isVisible == true {
+        let shortcut = shortcuts.isActive(.video) ? shortcuts.shortcut(for: .video).display : ""
+        if let options = settingsWindow {
+            if options.window?.attachedSheet == nil { options.focus(destination, shortcut: shortcut) }
             present(options)
             return
         }
         (NSApp.keyWindow?.windowController as? CaptureEditorWindow)?.finishEditing()
-        do {
-            try history.load()
-            let options = HistorySettingsWindow(history: history, showHome: { [weak self] in self?.showLauncher() })
-            historySettingsWindow = options
-            present(options)
-        } catch { report(error, title: "Les réglages de l’historique ne peuvent pas être ouverts.") }
+        let view = KatchikSettingsView(history: history, movie: CaptureAction.available.contains(.video) ? moviePreferences : nil,
+                                       showHome: { [weak self] in self?.showLauncher() },
+                                       record: { [weak self] in
+                                           guard let self, self.moviePhase == .idle else { return }
+                                           self.capture(.video)
+                                       }, shortcut: shortcut, movieBusy: moviePhase != .idle, destination: destination)
+        let options = SettingsWindow(view: view)
+        options.onClose = { [weak self] in self?.settingsWindow = nil }
+        settingsWindow = options
+        present(options)
     }
 
     func openRecord(_ record: CaptureRecord) {
@@ -507,7 +499,38 @@ import ScreenCaptureKit
         }
     }
 
-    private func removeRecord(_ record: CaptureRecord, fromRecent: Bool = false) {
+    private func requestRemoval(_ record: CaptureRecord, fromRecent: Bool = false) {
+        guard history.entries.contains(where: { $0.id == record.id }) else { return }
+        guard history.confirmsManualDeletion else {
+            removeRecord(record, fromRecent: fromRecent)
+            return
+        }
+        guard let window = fromRecent ? editor?.window : gallery?.window, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        if let movie = record.movie {
+            let name = (try? movie.fileURL())?.lastPathComponent ?? movie.exportedURL.lastPathComponent
+            alert.messageText = "Placer cette vidéo dans la corbeille ?"
+            alert.informativeText = "Le fichier « \(name) » ira dans la corbeille du Mac et la vidéo sera retirée de l’historique."
+        } else {
+            let date = record.date.formatted(.dateTime.day().month(.wide).year().hour().minute().locale(Locale(identifier: "fr_FR")))
+            alert.messageText = "Placer cette photo dans la corbeille ?"
+            alert.informativeText = "La photo du \(date) sera retirée de l’historique. Son original archivé et ses annotations iront dans la corbeille du Mac."
+        }
+        alert.addButton(withTitle: "Annuler").keyEquivalent = "\r"
+        alert.addButton(withTitle: "Placer dans la corbeille").hasDestructiveAction = true
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "Ne plus demander"
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertSecondButtonReturn, let self else { return }
+            if self.removeRecord(record, fromRecent: fromRecent), alert.suppressionButton?.state == .on {
+                self.history.confirmsManualDeletion = false
+            }
+        }
+    }
+
+    @discardableResult private func removeRecord(_ record: CaptureRecord, fromRecent: Bool) -> Bool {
+        guard history.entries.contains(where: { $0.id == record.id }) else { return false }
         let active = editor?.historyID == record.id ? editor : nil
         active?.finishEditing()
         let recent = fromRecent && active != nil ? history.recent(including: record) : []
@@ -518,7 +541,11 @@ import ScreenCaptureKit
                 openRecord(recent[neighbor])
             }
             if editor?.historyID == record.id { active?.close() }
-        } catch { report(error, title: "Impossible de placer cette capture dans la corbeille.") }
+            return true
+        } catch {
+            report(error, title: "Impossible de placer cette capture dans la corbeille.")
+            return false
+        }
     }
 
     private func revealRecord(_ record: CaptureRecord) {
@@ -582,7 +609,7 @@ import ScreenCaptureKit
         }
     }
 
-    private func installMainMenu() {
+    func makeMainMenu() -> NSMenu {
         let menu = NSMenu()
         func submenu(_ title: String) -> NSMenu {
             let item = NSMenuItem()
@@ -592,11 +619,8 @@ import ScreenCaptureKit
             return sub
         }
         let app = submenu("Katchik")
-        if CaptureAction.available.contains(.video) {
-            app.addItem(withTitle: "Réglages vidéo…", action: #selector(showMovieOptions), keyEquivalent: ",").target = self
-        }
-        app.addItem(withTitle: "Réglages de l’historique…", action: #selector(showHistorySettings), keyEquivalent: "").target = self
-        app.addItem(withTitle: "Raccourcis…", action: #selector(showLauncher), keyEquivalent: CaptureAction.available.contains(.video) ? "" : ",").target = self
+        app.addItem(withTitle: "Réglages…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        app.addItem(withTitle: "Raccourcis…", action: #selector(showLauncher), keyEquivalent: "").target = self
         app.addItem(withTitle: "Quitter Katchik", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = submenu("Fichier")
         file.addItem(withTitle: "Accueil", action: #selector(showLauncher), keyEquivalent: "n").target = self
@@ -612,6 +636,6 @@ import ScreenCaptureKit
         edit.addItem(withTitle: "Coller", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Supprimer l’annotation", action: #selector(Editor.deleteAnnotation(_:)), keyEquivalent: "")
         edit.addItem(withTitle: "Tout sélectionner", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-        NSApp.mainMenu = menu
+        return menu
     }
 }

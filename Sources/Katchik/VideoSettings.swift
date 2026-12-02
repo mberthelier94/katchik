@@ -126,29 +126,19 @@ enum MovieError: LocalizedError {
 
 struct MovieSettingsView: View {
     @ObservedObject var preferences: MoviePreferences
-    let showHome: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
     let record: () -> Void
     let shortcut: String
+    let isBusy: Bool
     private var missing: Bool {
         if case .device(let id) = preferences.value.microphone { return !preferences.microphones.contains { $0.id == id } }
         return false
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            HStack(spacing: 12) {
-                Image(systemName: "video.fill").font(.system(size: 23, weight: .medium))
-                    .foregroundStyle(Color(nsColor: AppPalette.accent))
-                    .frame(width: 46, height: 46).background(Color(nsColor: AppPalette.accentWash), in: RoundedRectangle(cornerRadius: 12))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Réglages vidéo").font(.system(size: 23, weight: .bold, design: .rounded))
-                    Text("Ces réglages s’appliquent à la prochaine prise.")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                }
-                Spacer()
-                HomeButton(action: showHome)
-            }
+        VStack(alignment: .leading, spacing: 12) {
+            SettingsSectionHeader(title: "Vidéo", symbol: "video",
+                                  detail: isBusy ? "Modifiable après l’enregistrement" : "Pour la prochaine prise")
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 11) {
                 GridRow {
                     Text("Cadence maximale")
@@ -177,7 +167,6 @@ struct MovieSettingsView: View {
                     Text("Pointeur")
                     Toggle("Afficher le pointeur", isOn: $preferences.value.cursor)
                 }
-                Divider().gridCellColumns(2)
                 GridRow {
                     Text("Microphone")
                     Picker("Microphone", selection: $preferences.value.microphone) {
@@ -193,6 +182,9 @@ struct MovieSettingsView: View {
                 }
             }
             .font(.system(size: 13))
+            .foregroundStyle(.primary)
+            // Native pop-up buttons cache their title color while the window is open.
+            .id(colorScheme)
             if preferences.value.microphone != .off && preferences.microphoneAccess == .notDetermined {
                 Button("Autoriser l’accès au microphone…") {
                     Task { await preferences.authorizeMicrophone() }
@@ -207,44 +199,23 @@ struct MovieSettingsView: View {
                     }
                 }.buttonStyle(.link)
             }
-            Divider()
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Enregistrement dans Téléchargements").font(.caption.weight(.medium))
                     Text(shortcut.isEmpty ? "Arrêt depuis la barre des menus." : "Arrêt depuis la barre des menus ou \(shortcut).")
-                        .foregroundStyle(.secondary).font(.caption)
+                        .foregroundStyle(Color(nsColor: AppPalette.secondary)).font(.caption)
                 }
                 Spacer()
                 Button(action: record) { Label("Choisir la zone", systemImage: "viewfinder") }
-                    .buttonStyle(.borderedProminent).tint(Color(nsColor: AppPalette.accent)).controlSize(.large)
-                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(HeaderButtonStyle(prominent: true))
                     .disabled(missing || (preferences.value.microphone != .off && preferences.microphoneDenied)
                               || preferences.codecs.isEmpty || preferences.containers.isEmpty)
             }
         }
-        .padding(22).frame(width: 472).foregroundStyle(Color(nsColor: AppPalette.text))
-        .background(Color(nsColor: AppPalette.paper))
+        .disabled(isBusy)
         .onAppear { preferences.refreshDevices() }
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)) { _ in preferences.refreshDevices() }
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)) { _ in preferences.refreshDevices() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in preferences.refreshDevices() }
     }
-}
-
-@MainActor final class MovieSettingsWindow: NSWindowController {
-    init(preferences: MoviePreferences, shortcut: String, showHome: @escaping () -> Void, record: @escaping () -> Void) {
-        let host = NSHostingController(rootView: MovieSettingsView(preferences: preferences, showHome: showHome, record: record, shortcut: shortcut))
-        let window = NSWindow(contentViewController: host)
-        window.styleMask = [.titled, .closable, .miniaturizable]
-        window.title = "Réglages vidéo · Katchik"
-        window.titleVisibility = .hidden
-        window.backgroundColor = AppPalette.paper
-        window.titlebarAppearsTransparent = true
-        window.isReleasedWhenClosed = false
-        super.init(window: window)
-        window.center()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
 }
