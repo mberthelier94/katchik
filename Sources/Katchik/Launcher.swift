@@ -9,6 +9,15 @@ import SwiftUI
 
 extension GlobalShortcuts: LauncherShortcuts {}
 
+struct HomeButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Label("Accueil", systemImage: "house") }
+            .help("Choisir un type de capture (⌘N)")
+    }
+}
+
 @MainActor private final class LauncherState: ObservableObject {
     @Published var granted = false
     @Published var moviePhase = MoviePhase.idle

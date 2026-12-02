@@ -19,6 +19,7 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
     private var field: NSTextField?
     private var editingIndex: Int?
     private var textOrigin = CGPoint.zero
+    private var textRightEdge: CGFloat?
     private var editingFormat = TextFormat()
     private var editingColor = NSColor.textColor
 
@@ -359,6 +360,25 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 51 || event.keyCode == 117 { deleteSelection(); return }
         if event.keyCode == 53 { cancelOperation(nil); return }
+        if tool == .step, field == nil, drag == nil, let step = selectedAnnotation, step.tool == .step,
+           event.modifierFlags.intersection([.command, .control, .function]).isEmpty,
+           event.specialKey == nil, let characters = event.characters,
+           characters.rangeOfCharacter(from: .controlCharacters) == nil {
+            let box = step.bounds
+            let gap = 6 / scale
+            let leftEdge = max(0, box.minX - gap)
+            let rightStart = box.maxX + gap
+            let onLeft = document.bounds.width - rightStart < min(110 / scale, leftEdge)
+            let font = nextFormat.font()
+            let top = min(document.bounds.height, box.midY + (font.ascender - font.descender) / 2)
+            selectedIndex = nil
+            beginText(at: CGPoint(x: onLeft ? 0 : rightStart, y: top), rightEdge: onLeft ? leftEdge : nil)
+            selectionChanged()
+            // Let the field editor handle the first keystroke, including accents and input methods.
+            if let editor = field?.currentEditor() as? NSTextView { editor.keyDown(with: event) }
+            else { field?.stringValue = characters }
+            return
+        }
         if event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
            event.charactersIgnoringModifiers?.lowercased() == "v" { select(.selection); return }
         super.keyDown(with: event)
@@ -378,8 +398,10 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
         needsDisplay = true
     }
 
-    private func beginText(at point: CGPoint, editing index: Int? = nil) {
+    private func beginText(at point: CGPoint, editing index: Int? = nil, rightEdge: CGFloat? = nil) {
         let input = NSTextField()
+        textRightEdge = rightEdge
+        input.alignment = rightEdge == nil ? .left : .right
         editingIndex = index
         if let index, case let .text(value, anchor, color, format) = document.annotations[index] {
             editingFormat = format
@@ -419,10 +441,11 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
         let font = editingFormat.font(at: scale)
         if field.font != font { field.font = font }
         let left = imageFrame.minX + textOrigin.x * scale
+        let right = textRightEdge.map { imageFrame.minX + $0 * scale } ?? imageFrame.maxX
         let top = imageFrame.minY + textOrigin.y * scale
         let height = ceil(font.ascender - font.descender + 5)
         field.frame = CGRect(x: left - 2, y: top - height + 2,
-                             width: max(28, imageFrame.maxX - left + 2), height: height)
+                             width: max(28, right - left + 2), height: height)
     }
 
     private func styleField() {
@@ -460,7 +483,8 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
             let empty = value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if empty, let index { document.remove(at: index); selectedIndex = nil }
             if !empty {
-                let item = Annotation.text(value, textOrigin, editingColor.cgColor, editingFormat)
+                var item = Annotation.text(value, textOrigin, editingColor.cgColor, editingFormat)
+                if let textRightEdge { item = item.offset(dx: textRightEdge - item.bounds.maxX, dy: 0) }
                 if let index {
                     if document.annotations.indices.contains(index), document.annotations[index] != item {
                         document.replace(at: index, with: item.keptInside(document.bounds))

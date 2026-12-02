@@ -123,7 +123,13 @@ final class MovieTests: XCTestCase {
         XCTAssertEqual([poster.width, poster.height], [96, 64])
         let photo = CaptureRecord(image: poster, date: Date(timeIntervalSince1970: 0))
         try await history.archive(photo, document: ImageDocument(poster))
-        let reloaded = CaptureHistory(directory: library)
+        let trash = root.appendingPathComponent("Corbeille")
+        try fm.createDirectory(at: trash, withIntermediateDirectories: false)
+        let reloaded = CaptureHistory(directory: library, trashItem: { url in
+            let destination = trash.appendingPathComponent(url.lastPathComponent)
+            try fm.moveItem(at: url, to: destination)
+            return destination
+        })
         try reloaded.load()
         XCTAssertEqual(reloaded.entries, [record, photo])
         XCTAssertEqual(reloaded.recent(including: photo), [record, photo])
@@ -147,21 +153,15 @@ final class MovieTests: XCTestCase {
         galleryView.rootView.copy(record)
         let pasted = try XCTUnwrap((board.readObjects(forClasses: [NSURL.self]) as? [URL])?.first)
         XCTAssertEqual(pasted.resolvingSymlinksInPath().path, moved.resolvingSymlinksInPath().path)
-        let entryBookmark = try stored.bookmarkData()
+        let bytes = try Data(contentsOf: moved)
         galleryView.rootView.remove(record)
-        var stale = false
-        if let discarded = try? URL(resolvingBookmarkData: entryBookmark, options: [.withoutUI, .withoutMounting],
-                                    relativeTo: nil, bookmarkDataIsStale: &stale),
-           discarded.lastPathComponent == record.id, discarded.deletingLastPathComponent().lastPathComponent == ".Trash" {
-            try? fm.removeItem(at: discarded)
-        }
-        XCTAssertTrue(fm.fileExists(atPath: moved.path))
+        XCTAssertFalse(fm.fileExists(atPath: moved.path))
+        XCTAssertEqual(try Data(contentsOf: trash.appendingPathComponent(moved.lastPathComponent)), bytes)
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: trash.path)), [moved.lastPathComponent, record.id])
         XCTAssertEqual(reloaded.entries, [photo])
-        try fm.removeItem(at: moved)
-        XCTAssertThrowsError(try movie.fileURL())
     }
 
-    @MainActor func testHistoryLimitReviewsBothMediaAndKeepsRecordedFiles() async throws {
+    @MainActor func testHistoryLimitTrashesReviewedAndAutomaticallyExpiredMovieFiles() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let trash = root.appendingPathComponent("Corbeille")
@@ -171,11 +171,14 @@ final class MovieTests: XCTestCase {
         let suite = "KatchikTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let history = CaptureHistory(directory: library, defaults: defaults, trashFolder: { url in
-            try fm.moveItem(at: url, to: trash.appendingPathComponent(url.lastPathComponent))
+        let history = CaptureHistory(directory: library, defaults: defaults, trashItem: { url in
+            let destination = trash.appendingPathComponent(url.lastPathComponent)
+            try fm.moveItem(at: url, to: destination)
+            return destination
         })
         let source = root.appendingPathComponent("Original.mp4")
         try await Self.writeTestMovie(at: source)
+        let bytes = try Data(contentsOf: source)
         let image = try XCTUnwrap(imageContext(width: 8, height: 8, colorSpace: nil).makeImage())
         let doc = ImageDocument(image)
         func addPhoto(at seconds: Double) async throws -> CaptureRecord {
@@ -207,14 +210,64 @@ final class MovieTests: XCTestCase {
         XCTAssertTrue(try history.applyLimit(fresh))
         XCTAssertEqual(history.entries, [latest])
         XCTAssertEqual(CaptureHistory(directory: library, defaults: defaults).maximum, 1)
-        XCTAssertTrue(fm.fileExists(atPath: source.path))
+        XCTAssertFalse(fm.fileExists(atPath: source.path))
+        XCTAssertEqual(try Data(contentsOf: trash.appendingPathComponent(source.lastPathComponent)), bytes)
 
         let second = root.appendingPathComponent("Suivante.mp4")
-        try fm.copyItem(at: source, to: second)
+        try bytes.write(to: second)
         let last = try await history.archiveMovie(at: second, date: Date(timeIntervalSince1970: 5))
         XCTAssertEqual(history.entries, [last])
-        XCTAssertTrue(fm.fileExists(atPath: source.path))
         XCTAssertTrue(fm.fileExists(atPath: second.path))
+        let newest = try await addPhoto(at: 6)
+        XCTAssertEqual(history.entries, [newest])
+        XCTAssertFalse(fm.fileExists(atPath: second.path))
+        XCTAssertEqual(try Data(contentsOf: trash.appendingPathComponent(second.lastPathComponent)), bytes)
+    }
+
+    @MainActor func testMovieTrashCanRetryAndNeverTakesAReplacementAtTheSamePath() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let trash = root.appendingPathComponent("Corbeille")
+        try fm.createDirectory(at: trash, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("Prise.mp4")
+        try await Self.writeTestMovie(at: source)
+        let bytes = try Data(contentsOf: source)
+        var failOn: String?
+        let history = CaptureHistory(directory: root.appendingPathComponent("Historique"), trashItem: { url in
+            if url.lastPathComponent == failOn { throw CocoaError(.fileWriteNoPermission) }
+            let destination = trash.appendingPathComponent(url.lastPathComponent)
+            try fm.moveItem(at: url, to: destination)
+            return destination
+        })
+        let record = try await history.archiveMovie(at: source, date: Date())
+        for name in [source.lastPathComponent, record.id] {
+            failOn = name
+            XCTAssertThrowsError(try history.moveToTrash(record))
+            XCTAssertEqual(history.entries, [record])
+            XCTAssertEqual(try Data(contentsOf: source), bytes)
+            XCTAssertTrue(try fm.contentsOfDirectory(atPath: trash.path).isEmpty)
+        }
+        failOn = nil
+        let legacyBookmark = try source.bookmarkData(options: .minimalBookmark)
+        var legacyJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(record.movie)) as? [String: Any])
+        legacyJSON["bookmark"] = legacyBookmark.base64EncodedString()
+        let legacy = try JSONDecoder().decode(MovieReference.self, from: JSONSerialization.data(withJSONObject: legacyJSON))
+        let moved = root.appendingPathComponent("Déplacée.mp4")
+        try fm.moveItem(at: source, to: moved)
+        XCTAssertEqual(try legacy.fileURL().resolvingSymlinksInPath(), moved.resolvingSymlinksInPath())
+        try Data([42]).write(to: source)
+        // A bookmark may resolve to the original by ID, or report a stale path on this volume.
+        if let legacyURL = try? legacy.fileURL() { XCTAssertEqual(try Data(contentsOf: legacyURL), bytes) }
+        try? history.moveToTrash(record)
+        XCTAssertEqual(try Data(contentsOf: source), Data([42]))
+        if !history.entries.isEmpty {
+            try fm.removeItem(at: moved)
+            try fm.removeItem(at: source)
+            try history.moveToTrash(record)
+        }
+        XCTAssertTrue(history.entries.isEmpty)
+        XCTAssertTrue(fm.fileExists(atPath: trash.appendingPathComponent(record.id).path))
     }
 
     // Generate the input media without reading a display, microphone, or sound output.

@@ -199,6 +199,10 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
         moreColors.isEnabled = canvas.canChangeColor
         if color.color != canvas.currentColor { color.color = canvas.currentColor }
         textInspector.show(canvas.currentFormat, enabled: canvas.canFormatText)
+        if canvas.tool == .step, canvas.selectedAnnotation?.tool == .step {
+            status.stringValue = "Tapez une légende ou cliquez pour placer la prochaine étape."
+            return
+        }
         if canvas.selectedAnnotation != nil {
             status.stringValue = "Glissez une poignée pour redimensionner. ⌫ pour supprimer."
             return

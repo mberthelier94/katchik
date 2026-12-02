@@ -38,6 +38,47 @@ import XCTest
 final class AnnotationEditingTests: XCTestCase {
     private let red = CGColor(srgbRed: 0.9, green: 0, blue: 0, alpha: 1)
 
+    @MainActor func testTypingAfterAStepCreatesAnEditableCaptionBesideIt() throws {
+        _ = NSApplication.shared
+        let editor = Editor(image: try image())
+        defer { editor.close() }
+        let driver = CanvasDriver(editor: editor)
+        let canvas = driver.canvas
+        let window = try XCTUnwrap(editor.window)
+        func key(_ value: String, _ code: UInt16) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                             windowNumber: window.windowNumber, context: nil, characters: value,
+                             charactersIgnoringModifiers: value, isARepeat: false, keyCode: code)!
+        }
+        canvas.select(.step)
+        driver.click(CGPoint(x: 120, y: 200))
+        XCTAssertEqual(canvas.document.annotations.map(\.tool), [.step])
+        XCTAssertTrue(canvas.subviews.compactMap { $0 as? NSTextField }.isEmpty)
+        canvas.keyDown(with: key("v", 9))
+        let field = try XCTUnwrap(canvas.subviews.compactMap { $0 as? NSTextField }.first)
+        XCTAssertEqual(field.currentEditor()?.string ?? field.stringValue, "v")
+        if let text = field.currentEditor() { text.string = "vérifier" } else { field.stringValue = "vérifier" }
+        canvas.finishText()
+        XCTAssertEqual(canvas.document.annotations.map(\.tool), [.step, .text])
+        let first = canvas.document.annotations[0].bounds
+        guard case let .text(value, _, _, _) = canvas.document.annotations[1] else { return XCTFail("Légende attendue") }
+        XCTAssertEqual(value, "vérifier")
+        XCTAssertGreaterThan(canvas.document.annotations[1].bounds.minX, first.maxX)
+        XCTAssertEqual(canvas.tool, .step)
+
+        driver.click(CGPoint(x: 630, y: 210))
+        canvas.keyDown(with: key("é", 19))
+        let edgeField = try XCTUnwrap(canvas.subviews.compactMap { $0 as? NSTextField }.first)
+        XCTAssertEqual(edgeField.currentEditor()?.string ?? edgeField.stringValue, "é")
+        XCTAssertEqual(edgeField.alignment, .right)
+        canvas.finishText()
+        XCTAssertLessThan(canvas.document.annotations[3].bounds.maxX, canvas.document.annotations[2].bounds.minX)
+        driver.click(CGPoint(x: 180, y: 80))
+        canvas.keyDown(with: key("a", 0))
+        canvas.cancelOperation(nil)
+        XCTAssertEqual(canvas.document.annotations.map(\.tool), [.step, .text, .step, .text, .step])
+    }
+
     private func image() throws -> CGImage {
         let ctx = try imageContext(width: 640, height: 420, colorSpace: nil)
         ctx.setFillColor(CGColor(gray: 1, alpha: 1))

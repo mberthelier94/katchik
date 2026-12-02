@@ -3,14 +3,16 @@ import SwiftUI
 
 @MainActor private struct HistorySettingsView: View {
     @ObservedObject var history: CaptureHistory
+    let showHome: () -> Void
     @State private var unlimited: Bool
     @State private var number: String
     @State private var review: HistoryLimitChange?
     @State private var confirming = false
     @State private var problem: String?
 
-    init(history: CaptureHistory) {
+    init(history: CaptureHistory, showHome: @escaping () -> Void) {
         self.history = history
+        self.showHome = showHome
         _unlimited = State(initialValue: history.maximum == nil)
         _number = State(initialValue: String(history.maximum ?? CaptureHistory.defaultMaximum))
     }
@@ -50,19 +52,20 @@ import SwiftUI
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            LabeledContent("Nombre maximum de captures") {
-                TextField("Nombre maximum de captures", text: $number)
-                    .labelsHidden()
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 94)
-                    .disabled(unlimited)
+            if !unlimited {
+                LabeledContent("Nombre maximum de captures") {
+                    TextField("Nombre maximum de captures", text: $number)
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 94)
+                }
             }
             if !unlimited, proposedMaximum == nil {
                 Text("Saisissez un nombre entier supérieur à zéro.")
                     .font(.caption).foregroundStyle(Color(nsColor: .systemRed))
             } else {
                 Text(unlimited ? "L’historique conserve toutes les captures." :
-                        "Les captures les plus anciennes sont retirées quand la limite est dépassée. Les épingles comptent dans le total.")
+                        "Au-delà de la limite, les photos et vidéos les plus anciennes vont à la corbeille. Les épingles comptent dans le total.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -72,6 +75,7 @@ import SwiftUI
             }
             Divider()
             HStack {
+                HomeButton(action: showHome)
                 Spacer()
                 Button("Appliquer", action: requestChange)
                     .buttonStyle(.borderedProminent)
@@ -87,11 +91,11 @@ import SwiftUI
         .environment(\.locale, Locale(identifier: "fr_FR"))
         .onChange(of: number) { _, _ in problem = nil }
         .onChange(of: unlimited) { _, _ in problem = nil }
-        .alert("Retirer \(quantity(review?.removals.count ?? 0, "capture", "captures")) de l’historique ?",
+        .alert("Placer \(quantity(review?.removals.count ?? 0, "capture", "captures")) dans la corbeille ?",
                isPresented: $confirming, presenting: review) { change in
             Button("Annuler", role: .cancel) { review = nil }
                 .keyboardShortcut(.defaultAction)
-            Button("Appliquer et retirer", role: .destructive) {
+            Button("Placer dans la corbeille", role: .destructive) {
                 apply(change)
                 review = nil
             }
@@ -116,7 +120,7 @@ import SwiftUI
     private func apply(_ change: HistoryLimitChange) {
         do {
             guard try history.applyLimit(change) else {
-                problem = "L’historique a changé. Cliquez à nouveau sur Appliquer pour vérifier le nouveau nombre de retraits."
+                problem = "L’historique a changé. Cliquez à nouveau sur Appliquer pour vérifier les captures concernées."
                 return
             }
             if let maximum = change.maximum { number = String(maximum) }
@@ -125,13 +129,16 @@ import SwiftUI
     }
 
     private func confirmation(for change: HistoryLimitChange) -> String {
-        let photos = quantity(change.photoCount, "photo", "photos")
-        let videos = quantity(change.videoCount, "vidéo", "vidéos")
-        var details = "Les captures les plus anciennes seront retirées. Cela concerne \(photos) et \(videos)."
-        if change.pinnedCount > 0 {
-            details += " Parmi elles, \(quantity(change.pinnedCount, "capture épinglée", "captures épinglées"))."
+        var media: [String] = []
+        if change.photoCount > 0 { media.append(quantity(change.photoCount, "photo", "photos")) }
+        if change.videoCount > 0 { media.append(quantity(change.videoCount, "vidéo", "vidéos")) }
+        var details = "Katchik placera \(media.joined(separator: " et ")) dans la corbeille du Mac, en commençant par les plus anciennes."
+        if change.videoCount > 0 {
+            details += change.videoCount == 1 ? " Le fichier vidéo lui-même sera déplacé." : " Les fichiers vidéo eux-mêmes seront déplacés."
         }
-        details += "\n\nLes photos archivées iront à la corbeille. Les fichiers vidéo seront conservés."
+        if change.pinnedCount > 0 {
+            details += "\n\nCela inclut \(quantity(change.pinnedCount, "capture épinglée", "captures épinglées"))."
+        }
         return details
     }
 
@@ -141,8 +148,8 @@ import SwiftUI
 }
 
 @MainActor final class HistorySettingsWindow: NSWindowController {
-    init(history: CaptureHistory) {
-        let host = NSHostingController(rootView: HistorySettingsView(history: history))
+    init(history: CaptureHistory, showHome: @escaping () -> Void) {
+        let host = NSHostingController(rootView: HistorySettingsView(history: history, showHome: showHome))
         let window = NSWindow(contentViewController: host)
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.title = "Réglages de l’historique · Katchik"

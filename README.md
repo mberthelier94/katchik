@@ -34,13 +34,13 @@ Quand le pointeur survole une fenêtre ou une zone reconnue, Katchik en affiche 
 | Capturer et copier | ⌃⇧C |
 | Filmer une zone | ⌃⇧R |
 
-Modifiez les raccourcis dans **Raccourcis…**, depuis la barre des menus.
+Sur l’**Accueil**, cliquez sur le raccourci d’une action pour le modifier.
 
 ## Annoter
 
 Écrivez du texte ou dessinez un rectangle, un ovale ou une flèche. Le texte accepte plusieurs polices et tailles, avec gras, italique, soulignement et barré. **Surligneur** trace un trait translucide à main levée. **Flou** s’applique à la zone d’image délimitée en glissant.
 
-Cliquez avec **Étape** pour poser un numéro cerclé. Chaque image commence à 1. Les numéros se suivent automatiquement après la suppression d’une étape.
+Cliquez avec **Étape** pour poser un numéro cerclé. Tapez aussitôt pour écrire une légende à côté du numéro, puis validez avec **Entrée**. Un autre clic pose le numéro suivant. Chaque image commence à 1. Les numéros se suivent automatiquement après la suppression d’une étape.
 
 Sélectionnez une annotation pour la déplacer, la redimensionner ou la supprimer. Les poignées d’une flèche permettent d’ajuster ses deux extrémités.
 
@@ -54,15 +54,15 @@ Dans **Découper**, gardez un extrait ou retirez un passage au milieu de la vid�
 
 ## Retrouver ses captures
 
-Les photos et les vidéos rejoignent l’historique local. Le bandeau au bas de l’éditeur donne accès aux douze captures récentes. La galerie complète permet de rouvrir une photo avec ses annotations ou de reprendre une vidéo.
+Le bandeau **Captures récentes**, au bas de l’éditeur, affiche jusqu’à douze vignettes, dont celle de la capture ouverte. Survolez une vignette pour afficher l’épingle en haut à gauche et la croix de suppression en haut à droite. L’épingle reste visible sur les captures épinglées. La galerie complète permet de rouvrir une photo avec ses annotations ou de reprendre une vidéo.
 
-Un double-clic sur l’icône de la barre des menus ouvre la galerie et met en évidence la dernière capture. **Historique des captures…** est la première commande du menu.
+Un clic sur l’icône de Katchik dans la barre des menus donne accès à **Accueil**, puis à **Historique des captures…**. Le bouton **Accueil** de la galerie, de l’éditeur et des réglages permet de choisir une nouvelle capture. Le raccourci **⌘N** ouvre aussi l’accueil depuis Katchik.
 
 Dans **Tout voir**, le bouton **…** et le clic droit donnent accès aux actions de chaque vignette. **Afficher dans le Finder** sélectionne le PNG original archivé ou le fichier vidéo. **Épingler** place la capture dans la section **Épinglées**, en haut de la galerie. Les épingles sont conservées au redémarrage.
 
-Pour supprimer une image, choisissez **Placer dans la corbeille**. Pour une vidéo, **Retirer de l’historique** enlève l’entrée de la galerie et conserve le fichier vidéo.
+La croix et la commande **Placer dans la corbeille** déplacent la photo archivée ou le fichier vidéo dans la corbeille du Mac. Vous pouvez les y récupérer depuis le Finder.
 
-Dans **Historique › Réglages…**, choisissez le nombre maximal de captures à conserver ou **Illimité**. Par défaut, les photos et vidéos partagent 200 places, épingles comprises. Lors d’un nouvel ajout, Katchik retire les plus anciennes pour respecter cette limite. Si l’application d’un réglage entraîne un retrait immédiat, Katchik affiche le nombre de photos et de vidéos concernées avant de demander confirmation.
+Dans **Historique › Réglages…**, choisissez le nombre maximal de captures à conserver ou **Illimité**. Par défaut, les photos et vidéos partagent 200 places, épingles comprises. Lors d’un nouvel ajout, les captures les plus anciennes vont à la corbeille. Si une nouvelle limite impose une suppression immédiate, Katchik indique le nombre de photos et de vidéos à mettre à la corbeille et vous demande de confirmer.
 
 ## Compatibilité
 

@@ -13,18 +13,42 @@ struct MovieReference: Codable, Equatable {
     init(url: URL, duration: TimeInterval) {
         exportedURL = url
         self.duration = duration
-        bookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+        bookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: [.fileIdentifierKey], relativeTo: nil)
     }
 
     func fileURL() throws -> URL {
-        var stale = false
-        let resolved = bookmark.flatMap { try? URL(resolvingBookmarkData: $0, options: [.withoutUI, .withoutMounting],
-                                                     relativeTo: nil, bookmarkDataIsStale: &stale) }
-        for url in [resolved, exportedURL].compactMap({ $0 }) where url.isFileURL {
-            if ["mp4", "mov"].contains(url.pathExtension.lowercased()),
-               (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true { return url }
+        guard let url = try existingFileURL() else { throw MovieError.missingFile }
+        return url
+    }
+
+    fileprivate func existingFileURL() throws -> URL? {
+        do {
+            var stale = false
+            let url = try bookmark.map {
+                try URL(resolvingBookmarkData: $0, options: [.withoutUI, .withoutMounting],
+                        relativeTo: nil, bookmarkDataIsStale: &stale)
+            } ?? exportedURL
+            guard url.isFileURL else { throw MovieError.changedFile }
+            let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileIdentifierKey, .creationDateKey, .volumeUUIDStringKey]
+            let values = try url.resourceValues(forKeys: keys)
+            guard values.isRegularFile == true, ["mp4", "mov"].contains(url.pathExtension.lowercased()) else {
+                throw MovieError.changedFile
+            }
+            // A stale bookmark can resolve to a replacement at the old path. Older bookmarks include
+            // the creation date and volume even though they did not explicitly store the file identifier.
+            if let bookmark, stale {
+                guard let saved = NSURL.resourceValues(forKeys: Array(keys), fromBookmarkData: bookmark) else { throw MovieError.changedFile }
+                if let volume = saved[.volumeUUIDStringKey] as? String, volume != values.volumeUUIDString { throw MovieError.changedFile }
+                if let id = saved[.fileIdentifierKey] as? UInt64 {
+                    guard values.fileIdentifier == id else { throw MovieError.changedFile }
+                } else {
+                    guard let created = saved[.creationDateKey] as? Date, created == values.creationDate else { throw MovieError.changedFile }
+                }
+            }
+            return url
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            return nil
         }
-        throw MovieError.missingFile
     }
 
     @MainActor static func copyFile(at url: URL, to pasteboard: NSPasteboard) throws {
@@ -222,18 +246,26 @@ private enum HistoryLimitError: LocalizedError {
     @Published private(set) var loadNotice: String?
     @Published private(set) var limitNotice: String?
     @Published private(set) var maximum: Int?
+    var onTrim: ((Set<String>) -> Void)?
     private let root: URL
     private let defaults: UserDefaults
-    private let trashFolder: (URL) throws -> Void
+    private let trashItem: (URL) throws -> URL?
     private let previews = HistoryPreviews()
     private var loaded = false
 
     init(directory: URL = URL.applicationSupportDirectory.appending(path: "fr.lumafr.declic/Captures"),
          defaults: UserDefaults = .standard,
-         trashFolder: @escaping (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) {
+         trashItem: @escaping (URL) throws -> URL? = { url in
+             var relation = FileManager.URLRelationship.other
+             try? FileManager.default.getRelationship(&relation, of: .trashDirectory, in: .userDomainMask, toItemAt: url)
+             if relation == .contains { return nil }
+             var destination: NSURL?
+             try FileManager.default.trashItem(at: url, resultingItemURL: &destination)
+             return destination as URL?
+         }) {
         root = directory
         self.defaults = defaults
-        self.trashFolder = trashFolder
+        self.trashItem = trashItem
         let saved = defaults.object(forKey: Self.maximumKey) as? Int ?? Self.defaultMaximum
         maximum = saved == 0 ? nil : (saved > 0 ? saved : Self.defaultMaximum)
     }
@@ -392,8 +424,8 @@ private enum HistoryLimitError: LocalizedError {
     }
 
     func moveToTrash(_ record: CaptureRecord) throws {
-        guard entries.contains(where: { $0.id == record.id }) else { return }
-        try trash([record])
+        guard let archived = entries.first(where: { $0.id == record.id }) else { return }
+        try trash([archived])
     }
 
     func planLimit(_ maximum: Int?) throws -> HistoryLimitChange {
@@ -430,22 +462,34 @@ private enum HistoryLimitError: LocalizedError {
 
     private func trim(_ records: [CaptureRecord]) throws {
         let before = entries.count
-        do { try trash(records) }
+        do { try trash(records, didRemove: onTrim) }
         catch { throw HistoryLimitError.removalFailed(before - entries.count, error) }
     }
 
-    private func trash(_ records: [CaptureRecord]) throws {
+    private func trash(_ records: [CaptureRecord], didRemove: ((Set<String>) -> Void)? = nil) throws {
         var removed: Set<String> = []
         defer {
-            if !removed.isEmpty { entries.removeAll { removed.contains($0.id) } }
+            if !removed.isEmpty {
+                entries.removeAll { removed.contains($0.id) }
+                didRemove?(removed)
+            }
         }
         for record in records {
             let folder = root.appendingPathComponent(record.id)
-            do { try trashFolder(folder) }
-            catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
-                // If the archived folder was already removed outside Katchik, forget its entry.
+            let movieURL = try record.movie?.existingFileURL()
+            let trashedMovie = try movieURL.flatMap(trashIfPresent)
+            do { _ = try trashIfPresent(folder) }
+            catch {
+                // Keep the entry playable and retryable if moving its archive fails.
+                if let trashedMovie, let movieURL { try FileManager.default.moveItem(at: trashedMovie, to: movieURL) }
+                throw error
             }
             removed.insert(record.id)
         }
+    }
+
+    private func trashIfPresent(_ url: URL) throws -> URL? {
+        do { return try trashItem(url) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile { return nil }
     }
 }

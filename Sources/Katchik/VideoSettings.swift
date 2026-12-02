@@ -47,7 +47,7 @@ struct MicrophoneChoice: Identifiable, Equatable {
 }
 
 enum MovieError: LocalizedError {
-    case unsupported, display, microphoneMissing, microphoneDenied, empty, finalization, missingFile, cannotOpen
+    case unsupported, display, microphoneMissing, microphoneDenied, empty, finalization, missingFile, changedFile, cannotOpen
 
     var errorDescription: String? {
         switch self {
@@ -58,6 +58,7 @@ enum MovieError: LocalizedError {
         case .empty: return "La prise s’est terminée avant l’écriture de la première image."
         case .finalization: return "macOS n’a pas confirmé la fin de l’écriture de la vidéo."
         case .missingFile: return "Le fichier vidéo a été déplacé ou supprimé. Vérifiez le dossier Téléchargements."
+        case .changedFile: return "Le fichier à cet emplacement ne correspond plus à la vidéo enregistrée. Vérifiez son emplacement dans le Finder."
         case .cannotOpen: return "Katchik n’a pas pu lire ce fichier vidéo."
         }
     }
@@ -125,6 +126,7 @@ enum MovieError: LocalizedError {
 
 struct MovieSettingsView: View {
     @ObservedObject var preferences: MoviePreferences
+    let showHome: () -> Void
     let record: () -> Void
     let shortcut: String
     private var missing: Bool {
@@ -144,6 +146,8 @@ struct MovieSettingsView: View {
                     Text("Ces réglages s’appliquent à la prochaine prise.")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
+                Spacer()
+                HomeButton(action: showHome)
             }
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 11) {
                 GridRow {
@@ -228,8 +232,8 @@ struct MovieSettingsView: View {
 }
 
 @MainActor final class MovieSettingsWindow: NSWindowController {
-    init(preferences: MoviePreferences, shortcut: String, record: @escaping () -> Void) {
-        let host = NSHostingController(rootView: MovieSettingsView(preferences: preferences, record: record, shortcut: shortcut))
+    init(preferences: MoviePreferences, shortcut: String, showHome: @escaping () -> Void, record: @escaping () -> Void) {
+        let host = NSHostingController(rootView: MovieSettingsView(preferences: preferences, showHome: showHome, record: record, shortcut: shortcut))
         let window = NSWindow(contentViewController: host)
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.title = "Réglages vidéo · Katchik"

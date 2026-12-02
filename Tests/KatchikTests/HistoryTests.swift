@@ -88,6 +88,49 @@ final class HistoryTests: XCTestCase {
         browsingEditor.close()
     }
 
+    @MainActor func testRecentActionsPinAndTrashWithoutOpeningTheWrongCapture() async throws {
+        _ = NSApplication.shared
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let trash = root.appendingPathComponent("Corbeille")
+        try fm.createDirectory(at: trash, withIntermediateDirectories: true)
+        let history = CaptureHistory(directory: root.appendingPathComponent("Captures"), trashItem: { url in
+            let destination = trash.appendingPathComponent(url.lastPathComponent)
+            try fm.moveItem(at: url, to: destination)
+            return destination
+        })
+        let document = ImageDocument(try image(12))
+        let records = (1...3).map { CaptureRecord(image: document.original, date: Date(timeIntervalSince1970: Double($0))) }
+        for record in records { try await history.archive(record, document: document) }
+        var shown: NSWindowController?
+        let app = AppDelegate(history: history, present: { shown = $0 })
+        app.openRecord(records[1])
+        let editor = try XCTUnwrap(shown as? Editor)
+        let window = try XCTUnwrap(editor.window)
+        let strip = try XCTUnwrap(window.contentView?.subviews.compactMap { $0 as? NSHostingView<RecentCaptures> }.first)
+        strip.rootView.togglePin(records[2])
+        XCTAssertEqual(history.entries.filter(\.isPinned).map(\.id), [records[2].id])
+        XCTAssertEqual(editor.historyID, records[1].id)
+        strip.rootView.togglePin(records[2])
+        XCTAssertTrue(history.entries.filter(\.isPinned).isEmpty)
+        strip.rootView.remove(records[2])
+        XCTAssertEqual(editor.historyID, records[1].id)
+        strip.rootView.remove(records[1])
+        XCTAssertEqual(editor.historyID, records[0].id)
+        XCTAssertIdentical(editor.window, window)
+        strip.rootView.showHome()
+        let home = try XCTUnwrap(shown as? Launcher)
+        strip.rootView.showAll()
+        let gallery = try XCTUnwrap(shown as? HistoryWindow)
+        let grid = try XCTUnwrap(gallery.window?.contentView as? NSHostingView<HistoryGallery>)
+        grid.rootView.showHome()
+        XCTAssertIdentical(shown, home)
+        strip.rootView.remove(records[0])
+        XCTAssertTrue(history.entries.isEmpty)
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: trash.path)), Set(records.map(\.id)))
+    }
+
     @MainActor func testRecentTrayIncludesCurrentCaptureDuringWritingAndWhenOlderThanTwelve() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -193,7 +236,10 @@ final class HistoryTests: XCTestCase {
         delegate.presentHistory(focusingLatest: true)
         XCTAssertNotEqual(host.rootView.scrollRequest, request)
         let menu = delegate.makeStatusMenu()
-        XCTAssertEqual(menu.items.first?.title, "Historique des captures…")
+        XCTAssertEqual(menu.items.prefix(2).map(\.title), ["Accueil", "Historique des captures…"])
+        let items = menu.items.map(ObjectIdentifier.init)
+        delegate.menuNeedsUpdate(menu)
+        XCTAssertEqual(menu.items.map(ObjectIdentifier.init), items)
         XCTAssertFalse(menu.items.contains { $0.title.contains("dernière vidéo") })
         delegate.showHistory()
         XCTAssertNil(host.rootView.focusedCaptureID)
@@ -219,8 +265,10 @@ final class HistoryTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         func makeStore(_ defaults: UserDefaults) -> CaptureHistory {
-            CaptureHistory(directory: path, defaults: defaults, trashFolder: { url in
-                try fm.moveItem(at: url, to: trash.appendingPathComponent(url.lastPathComponent))
+            CaptureHistory(directory: path, defaults: defaults, trashItem: { url in
+                let destination = trash.appendingPathComponent(url.lastPathComponent)
+                try fm.moveItem(at: url, to: destination)
+                return destination
             })
         }
         let store = makeStore(defaults)
@@ -263,9 +311,11 @@ final class HistoryTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         var fail = true
-        let store = CaptureHistory(directory: path, defaults: defaults, trashFolder: { url in
+        let store = CaptureHistory(directory: path, defaults: defaults, trashItem: { url in
             if fail, url.lastPathComponent == "capture-1" { throw CocoaError(.fileWriteNoPermission) }
-            try fm.moveItem(at: url, to: trash.appendingPathComponent(url.lastPathComponent))
+            let destination = trash.appendingPathComponent(url.lastPathComponent)
+            try fm.moveItem(at: url, to: destination)
+            return destination
         })
         let document = ImageDocument(try image(8))
         for index in 0..<4 {

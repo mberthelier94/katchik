@@ -58,13 +58,46 @@ private func captureLabel(_ entry: CaptureRecord) -> String {
     return "Capture du \(date), \(entry.width) × \(entry.height) pixels"
 }
 
+private extension CaptureRecord {
+    var pinTitle: String { isPinned ? "Désépingler" : "Épingler" }
+    var removalTitle: String { movie == nil ? "Placer la photo dans la corbeille" : "Placer la vidéo dans la corbeille" }
+}
+
+private struct ThumbnailHover: NSViewRepresentable {
+    let changed: (Bool) -> Void
+
+    final class TrackingView: NSView {
+        var changed: ((Bool) -> Void)?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited, .activeAlways],
+                                           owner: self, userInfo: nil))
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func mouseEntered(with event: NSEvent) { changed?(true) }
+        override func mouseExited(with event: NSEvent) { changed?(false) }
+    }
+
+    func makeNSView(context: Context) -> TrackingView { TrackingView(frame: .zero) }
+    func updateNSView(_ view: TrackingView, context: Context) { view.changed = changed }
+}
+
 struct RecentCaptures: View {
     static let height: CGFloat = 117
     @ObservedObject var history: CaptureHistory
     let current: CaptureRecord
     let original: CGImage?
     let open: (CaptureRecord) -> Void
+    let togglePin: (CaptureRecord) -> Void
+    let remove: (CaptureRecord) -> Void
+    let showHome: () -> Void
     let showAll: () -> Void
+    @State private var hoveredID: String?
 
     var body: some View {
         let records = history.recent(including: current)
@@ -75,6 +108,9 @@ struct RecentCaptures: View {
             HStack {
                 Text("Captures récentes").font(.subheadline.weight(.semibold))
                 Spacer()
+                HomeButton(action: showHome)
+                    .buttonStyle(.plain).font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color(nsColor: AppPalette.accent))
                 Button(action: showAll) {
                     HStack(spacing: 4) {
                         Text("Tout voir")
@@ -91,31 +127,9 @@ struct RecentCaptures: View {
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 10) {
                         ForEach(records) { entry in
-                            let selected = entry.id == current.id
-                            let pending = selected && !archived
-                            Button {
-                                if !selected { open(entry) }
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    CaptureThumbnail(history: history, entry: entry, selected: selected,
-                                                     pendingImage: pending ? original : nil, awaitingArchive: pending)
-                                        .id(pending)
-                                        .frame(width: 108, height: 56)
-                                    HStack(spacing: 4) {
-                                        let seconds = (counts[minute(entry)] ?? 0) > 1
-                                        Text(entry.date, format: seconds ? .dateTime.hour().minute().second() : .dateTime.hour().minute())
-                                            .monospacedDigit()
-                                        if selected { Text("· En cours").fontWeight(.semibold).foregroundStyle(Color(nsColor: AppPalette.accent)) }
-                                    }
-                                    .font(.caption2).foregroundStyle(.secondary)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .id(entry.id)
-                            .buttonStyle(.plain)
-                            .help(captureLabel(entry))
-                            .accessibilityLabel(captureLabel(entry))
-                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            tile(entry, pending: entry.id == current.id && !archived,
+                                 showsSeconds: (counts[minute(entry)] ?? 0) > 1)
+                                .id(entry.id)
                         }
                     }
                     .padding(.bottom, 3)
@@ -129,6 +143,67 @@ struct RecentCaptures: View {
         .background(Color(nsColor: AppPalette.paper))
         .overlay(alignment: .top) { Divider() }
     }
+
+    private func tile(_ entry: CaptureRecord, pending: Bool, showsSeconds: Bool) -> some View {
+        let selected = entry.id == current.id
+        let hovered = hoveredID == entry.id
+        return Button {
+            if !selected { open(entry) }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                CaptureThumbnail(history: history, entry: entry, selected: selected,
+                                 pendingImage: pending ? original : nil, awaitingArchive: pending)
+                    .id(pending)
+                    .frame(width: 108, height: 56)
+                Text(entry.date, format: showsSeconds ? .dateTime.hour().minute().second() : .dateTime.hour().minute())
+                    .monospacedDigit().font(.caption2).foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(captureLabel(entry))
+        .accessibilityLabel(captureLabel(entry))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .overlay(alignment: .topLeading) {
+            if !pending && (hovered || entry.isPinned) {
+                cornerButton(entry.pinTitle, symbol: entry.isPinned ? "pin.fill" : "pin") { togglePin(entry) }
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if !pending && hovered {
+                cornerButton(entry.removalTitle, symbol: "xmark") { remove(entry) }
+            }
+        }
+        .background {
+            ThumbnailHover { inside in
+                if inside { hoveredID = entry.id }
+                else if hoveredID == entry.id { hoveredID = nil }
+            }
+            .accessibilityHidden(true)
+        }
+        .contextMenu {
+            if !pending {
+                Button(entry.pinTitle) { togglePin(entry) }
+                Button(entry.removalTitle, role: .destructive) { remove(entry) }
+            }
+        }
+    }
+
+    private func cornerButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                .frame(width: 19, height: 19)
+                .background(.black.opacity(0.78), in: Circle())
+                .overlay { Circle().strokeBorder(.white.opacity(0.35)) }
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+        .padding(1)
+    }
 }
 
 struct HistoryGallery: View {
@@ -139,6 +214,7 @@ struct HistoryGallery: View {
     let togglePin: (CaptureRecord) -> Void
     let remove: (CaptureRecord) -> Void
     let importImages: () -> Void
+    let showHome: () -> Void
     let showSettings: () -> Void
     var focusedCaptureID: String?
     var scrollRequest = UUID()
@@ -148,6 +224,7 @@ struct HistoryGallery: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
+                HomeButton(action: showHome)
                 Text(history.entries.count == 1 ? "1 capture" : "\(history.entries.count) captures")
                     .font(.headline)
                 Spacer()
@@ -262,9 +339,9 @@ struct HistoryGallery: View {
         Button(entry.movie == nil ? "Ouvrir dans l’éditeur" : "Lire la vidéo") { open(entry) }
         Button(entry.movie == nil ? "Copier l’image" : "Copier le fichier vidéo") { copy(entry) }
         Button("Afficher dans le Finder", systemImage: "folder") { reveal(entry) }
-        Button(entry.isPinned ? "Désépingler" : "Épingler", systemImage: entry.isPinned ? "pin.slash" : "pin") { togglePin(entry) }
+        Button(entry.pinTitle, systemImage: entry.isPinned ? "pin.slash" : "pin") { togglePin(entry) }
         Divider()
-        Button(entry.movie == nil ? "Placer dans la corbeille" : "Retirer de l’historique", role: .destructive) { remove(entry) }
+        Button(entry.removalTitle, role: .destructive) { remove(entry) }
     }
 }
 
