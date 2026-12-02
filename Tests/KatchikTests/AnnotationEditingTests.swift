@@ -47,8 +47,23 @@ import XCTest
 final class AnnotationEditingTests: XCTestCase {
     private let red = CGColor(srgbRed: 0.9, green: 0, blue: 0, alpha: 1)
 
+    @MainActor private func textInspector(in root: NSView) throws -> TextInspector {
+        let options = root.subviews.compactMap { $0 as? NSStackView }.flatMap(\.arrangedSubviews)
+        return try XCTUnwrap(options.compactMap { $0 as? TextInspector }.first)
+    }
+
     @MainActor private func toolbarButtons(in view: NSView) -> [ToolbarButton] {
         view.subviews.compactMap { $0 as? ToolbarButton } + view.subviews.flatMap { toolbarButtons(in: $0) }
+    }
+
+    @MainActor private func visibleViews(in root: NSView) -> [NSView] {
+        root.isHidden ? [] : [root] + root.subviews.flatMap { visibleViews(in: $0) }
+    }
+
+    @MainActor private func adjust(_ label: String, to value: CGFloat, in root: NSView) throws {
+        let slider = try XCTUnwrap(visibleViews(in: root).compactMap { $0 as? NSSlider }.first { $0.accessibilityLabel() == label })
+        slider.doubleValue = value
+        XCTAssertTrue(slider.sendAction(slider.action, to: slider.target))
     }
 
     @MainActor func testTypingAfterAStepCreatesAnEditableCaptionBesideIt() throws {
@@ -96,7 +111,7 @@ final class AnnotationEditingTests: XCTestCase {
         defer { editor.close() }
         let driver = CanvasDriver(editor: editor)
         let root = try XCTUnwrap(editor.window?.contentView)
-        let inspector = try XCTUnwrap(root.subviews.compactMap { $0 as? TextInspector }.first)
+        let inspector = try textInspector(in: root)
         let buttons = toolbarButtons(in: root)
         let selectButton = try XCTUnwrap(buttons.first { $0.title == DrawingTool.selection.title })
         let textButton = try XCTUnwrap(buttons.first { $0.title == DrawingTool.text.title })
@@ -212,7 +227,7 @@ final class AnnotationEditingTests: XCTestCase {
             driver.canvas.finishText()
         }
         try enterText("I      I")
-        let inspector = try XCTUnwrap(editor.window?.contentView?.subviews.compactMap { $0 as? TextInspector }.first)
+        let inspector = try textInspector(in: XCTUnwrap(editor.window?.contentView))
         let popups = inspector.arrangedSubviews.compactMap { $0 as? NSPopUpButton }
         let family = try XCTUnwrap(popups.first { $0.toolTip == "Famille de police" })
         XCTAssertNotNil(family.item(withTitle: "Menlo"))
@@ -276,7 +291,7 @@ final class AnnotationEditingTests: XCTestCase {
         let editor = Editor(document: doc, recent: nil, pasteboard: board, downloads: { FileManager.default.temporaryDirectory })
         defer { editor.close() }
         let root = try XCTUnwrap(editor.window?.contentView)
-        let inspector = try XCTUnwrap(root.subviews.compactMap { $0 as? TextInspector }.first)
+        let inspector = try textInspector(in: root)
         let driver = CanvasDriver(editor: editor)
         let controls = toolbarButtons(in: root)
         let copy = try XCTUnwrap(controls.first { $0.title == "Copier" })
@@ -305,6 +320,110 @@ final class AnnotationEditingTests: XCTestCase {
         XCTAssertEqual(copy.title, "Copier")
     }
 
+    @MainActor func testContextualOptionsFitTheFixedRowAndEditTheSelectedShape() throws {
+        _ = NSApplication.shared
+        let editor = Editor(image: try image())
+        defer { editor.close() }
+        let window = try XCTUnwrap(editor.window)
+        let root = try XCTUnwrap(window.contentView)
+        let canvas = editor.canvas
+        let driver = CanvasDriver(editor: editor)
+        let document = canvas.document
+        let buttons = toolbarButtons(in: root)
+        let undo = try XCTUnwrap(buttons.first { $0.toolTip == "Annuler (⌘Z)" })
+        let redo = try XCTUnwrap(buttons.first { $0.toolTip == "Rétablir (⇧⌘Z)" })
+        let options = try XCTUnwrap(root.subviews.first { $0.accessibilityLabel() == "Options de l’annotation" })
+        for width in [680, 850, 909, 910, 1080, 1240] {
+            window.setContentSize(NSSize(width: width, height: 560))
+            root.layoutSubtreeIfNeeded()
+            let frame = canvas.imageFrame
+            for tool in DrawingTool.toolbarOrder {
+                canvas.select(tool)
+                root.layoutSubtreeIfNeeded()
+                let controls = visibleViews(in: options).compactMap { $0 as? NSControl }
+                XCTAssertTrue(controls.contains(undo) && controls.contains(redo))
+                for control in controls {
+                    let alignment = control.alignmentRect(forFrame: control.frame)
+                    let rect = try XCTUnwrap(control.superview).convert(alignment, to: options)
+                    XCTAssertTrue(options.bounds.insetBy(dx: -1, dy: -1).contains(rect), "\(tool) · \(control.accessibilityLabel() ?? (control as? NSTextField)?.stringValue ?? "") · \(rect) in \(options.bounds) · \(width)")
+                }
+                XCTAssertEqual(canvas.imageFrame, frame, "\(tool) à \(width) pt")
+                if tool == .text {
+                    let inspector = try textInspector(in: root)
+                    XCTAssertFalse(inspector.isHiddenOrHasHiddenAncestor)
+                    let right = inspector.convert(inspector.bounds, to: root).maxX
+                    XCTAssertLessThan(right, undo.convert(undo.bounds, to: root).minX)
+                }
+            }
+        }
+        for (tool, width) in [(DrawingTool.rectangle, CGFloat(8)), (.oval, 14)] {
+            canvas.select(tool)
+            try adjust("Épaisseur du trait", to: width, in: root)
+            driver.drag(from: .init(x: 70, y: 80), to: .init(x: 250, y: 240))
+            XCTAssertEqual(canvas.selectedAnnotation?.adjustmentValue(in: document.bounds), width)
+        }
+        canvas.select(.selection)
+        driver.click(.init(x: 160, y: 235))
+        let count = document.undoStack.count
+        let before = try ImageOutput.encoded(document.rendered())
+        func displayedCanvas() throws -> Data {
+            let bitmap = try XCTUnwrap(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
+            canvas.cacheDisplay(in: canvas.bounds, to: bitmap)
+            return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        }
+        let previousDisplay = try displayedCanvas()
+        canvas.changeAdjustment(to: 18, commit: false)
+        canvas.changeAdjustment(to: 20, commit: false)
+        XCTAssertEqual(document.undoStack.count, count)
+        XCTAssertEqual(try ImageOutput.encoded(document.rendered()), before)
+        XCTAssertNotEqual(try displayedCanvas(), previousDisplay)
+        try adjust("Épaisseur du trait", to: 22, in: root)
+        XCTAssertEqual(document.undoStack.count, count + 1)
+        XCTAssertEqual(canvas.selectedAnnotation?.adjustmentValue(in: document.bounds), 22)
+        XCTAssertNotEqual(try ImageOutput.encoded(document.rendered()), before)
+        undo.performClick(nil)
+        XCTAssertEqual(canvas.adjustmentValue, 14)
+        redo.performClick(nil)
+        XCTAssertEqual(canvas.adjustmentValue, 22)
+        canvas.select(.rectangle)
+        XCTAssertEqual(canvas.adjustmentValue, 8)
+    }
+
+    @MainActor func testStepDiameterMovesItsCaptionAndNumberColorCanReturnToAuto() throws {
+        _ = NSApplication.shared
+        let document = ImageDocument(try image())
+        let center = CGPoint(x: 150, y: 210)
+        document.append(.step(center, red, 30))
+        document.append(.text("Vérifier", CGPoint(x: 173, y: 220), red, 22), captionFor: 0)
+        let editor = Editor(document: document, recent: nil, pasteboard: .general, downloads: { .temporaryDirectory })
+        defer { editor.close() }
+        let root = try XCTUnwrap(editor.window?.contentView)
+        let driver = CanvasDriver(editor: editor)
+        driver.click(center)
+        let oldCaption = document.annotations[1]
+        try adjust("Diamètre du cercle", to: 58, in: root)
+        XCTAssertEqual(document.annotations[1].bounds.minX, oldCaption.bounds.minX + 14, accuracy: 0.01)
+        editor.undo(nil)
+        XCTAssertEqual(document.annotations[1], oldCaption)
+        editor.redo(nil)
+        let crop = document.annotations[0].bounds
+        let automatic = try ImageOutput.encoded(self.crop(document.rendered(), at: crop))
+        let controls = visibleViews(in: root)
+        let well = try XCTUnwrap(controls.compactMap { $0 as? NSColorWell }.first { $0.accessibilityLabel() == "Couleur du numéro de l’étape" })
+        let reset = try XCTUnwrap(controls.compactMap { $0 as? NSButton }.first { $0.title == "Auto" })
+        XCTAssertEqual(reset.state, .on)
+        well.color = .green
+        XCTAssertTrue(well.sendAction(well.action, to: well.target))
+        XCTAssertEqual(reset.state, .off)
+        XCTAssertNotEqual(try ImageOutput.encoded(self.crop(document.rendered(), at: crop)), automatic)
+        reset.performClick(nil)
+        XCTAssertNil(driver.canvas.stepNumberColor)
+        XCTAssertEqual(reset.state, .on)
+        XCTAssertEqual(try ImageOutput.encoded(self.crop(document.rendered(), at: crop)), automatic)
+        editor.undo(nil)
+        XCTAssertNotNil(driver.canvas.stepNumberColor)
+    }
+
     @MainActor func testNewToolsFromToolbarThroughCopySaveAndRelaunch() async throws {
         _ = NSApplication.shared
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -329,31 +448,44 @@ final class AnnotationEditingTests: XCTestCase {
         }
 
         try choose(.arrow)
+        try adjust("Épaisseur du trait", to: 10, in: root)
         let tail = CGPoint(x: 170, y: 340), tip = CGPoint(x: 60, y: 340)
         driver.drag(from: tail, to: tip)
         try choose(.selection)
         driver.click(.init(x: 105, y: 340))
         XCTAssertEqual(driver.canvas.selectedIndex, 0)
         driver.drag(from: tip, to: .init(x: 80, y: 315))
-        guard case let .arrow(savedTail, savedTip, _, _) = doc.annotations.first else {
+        guard case let .arrow(savedTail, savedTip, _, thickness) = doc.annotations.first else {
             return XCTFail("Flèche attendue.")
         }
         XCTAssertEqual(savedTail.x, tail.x, accuracy: 0.01)
         XCTAssertEqual(savedTip.x, 80, accuracy: 0.01)
         XCTAssertEqual(savedTip.y, 315, accuracy: 0.01)
+        XCTAssertEqual(thickness, 10)
 
         try choose(.highlighter)
+        try adjust("Opacité", to: 62, in: root)
         driver.drag(from: .init(x: 260, y: 100), through: [.init(x: 305, y: 130)], to: .init(x: 350, y: 100))
-        guard case let .highlighter(points, _, width) = doc.annotations[1] else { return XCTFail("Surligneur attendu.") }
+        guard case let .highlighter(points, _, width, opacity) = doc.annotations[1] else { return XCTFail("Surligneur attendu.") }
+        XCTAssertEqual(opacity, 0.62, accuracy: 0.001)
         XCTAssertEqual(points.count, 3)
         XCTAssertEqual(points[1].y, 130, accuracy: 0.01)
         XCTAssertGreaterThan(width, 0)
         try choose(.blur)
+        try adjust("Rayon du flou", to: 24, in: root)
         driver.drag(from: .init(x: 30, y: 90), to: .init(x: 150, y: 190))
         XCTAssertFalse(driver.canvas.canChangeColor)
+        XCTAssertEqual(doc.annotations[2].adjustmentValue(in: doc.bounds), 24)
         try choose(.step)
+        try adjust("Diamètre du cercle", to: 44, in: root)
+        let number = try XCTUnwrap(visibleViews(in: root).compactMap { $0 as? NSColorWell }.first { $0.toolTip == "Couleur du numéro de l’étape" })
+        number.color = .yellow
+        XCTAssertTrue(number.sendAction(number.action, to: number.target))
         let stepPoints = [CGPoint(x: 390, y: 305), CGPoint(x: 460, y: 305), CGPoint(x: 530, y: 305)]
         for point in stepPoints { driver.click(point) }
+        guard case let .step(_, _, diameter, ink) = doc.annotations[3] else { return XCTFail("Étape attendue") }
+        XCTAssertEqual(diameter, 44)
+        XCTAssertEqual(ink, NSColor.yellow.cgColor)
         let tools: [DrawingTool] = [.arrow, .highlighter, .blur, .step, .step, .step]
         XCTAssertEqual(doc.annotations.map(\.tool), tools)
         let output = try doc.rendered()
@@ -414,6 +546,36 @@ final class AnnotationEditingTests: XCTestCase {
         XCTAssertEqual(try alpha(rendered, x: 8, y: 100), 255)
         XCTAssertEqual(try alpha(rendered, x: 10, y: 100), 0)
         XCTAssertEqual(try alpha(rendered, x: 84, y: 20), 0)
+
+        let weak = Annotation.blur(CGRect(x: 16, y: 76, width: 90, height: 42), radius: 1)
+        let strong = Annotation.blur(CGRect(x: 66, y: 80, width: 76, height: 38), radius: 22)
+        let inside = CGRect(x: 70, y: 81, width: 30, height: 32)
+        func pixels(_ layers: [Annotation], at rect: CGRect) throws -> Data {
+            try ImageOutput.encoded(crop(ImageDocument(image, annotations: layers).rendered(), at: rect))
+        }
+        XCTAssertNotEqual(try pixels([weak], at: inside), try pixels([strong], at: inside))
+        XCTAssertEqual(try pixels([strong, weak], at: inside), try pixels([strong], at: inside))
+        XCTAssertEqual(try pixels([weak, strong], at: inside), try pixels([strong], at: inside))
+        let left = CGRect(x: 20, y: 81, width: 40, height: 32)
+        XCTAssertEqual(try pixels([weak, strong], at: left), try pixels([weak], at: left))
+    }
+
+    func testOlderEffectAnnotationsKeepTheirOriginalAppearance() throws {
+        let color = #"{"red":1,"green":0,"blue":0,"alpha":1}"#
+        let json = """
+        [{"blur":{"_0":[[16,30],[54,40]]}},
+         {"highlighter":{"_0":[[20,40],[90,44]],"_1":\(color),"_2":18}},
+         {"step":{"_0":[100,75],"_1":\(color),"_2":36}}]
+        """
+        let layers = try JSONDecoder().decode([Annotation].self, from: Data(json.utf8))
+        let doc = ImageDocument(try image(), annotations: layers)
+        XCTAssertEqual(layers[0].adjustmentValue(in: doc.bounds), 10.5)
+        XCTAssertEqual(layers[1].adjustmentValue(in: doc.bounds), 36)
+        guard case let .step(_, _, _, numberColor) = layers[2] else { return XCTFail("Étape attendue") }
+        XCTAssertNil(numberColor)
+        let changed = layers.enumerated().map { $0.element.adjusted(to: [22, 75, 58][$0.offset], in: doc.bounds) }
+        let restored = try JSONDecoder().decode([Annotation].self, from: JSONEncoder().encode(changed))
+        XCTAssertEqual(restored.compactMap { $0.adjustmentValue(in: doc.bounds) }, [22, 75, 58])
     }
 
     @MainActor func testLegacyLayersAndRedoSurviveNewOperationsAndRelaunch() async throws {

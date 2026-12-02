@@ -5,9 +5,13 @@ final class TextInspector: NSStackView, NSTextFieldDelegate {
     private let sizeField = NSTextField()
     private let stepper = NSStepper()
     private let weight = NSPopUpButton()
+    private lazy var familyWidth = family.widthAnchor.constraint(equalToConstant: 144)
+    private lazy var weightWidth = weight.widthAnchor.constraint(equalToConstant: 99)
+    private var labels: [NSTextField] = []
     private var toggles: [NSButton] = []
     private var format = TextFormat()
     private var listedFonts = false
+    private var isCompact = false
     var onChange: ((TextFormat) -> Void)?
 
     override init(frame: NSRect) {
@@ -18,7 +22,7 @@ final class TextInspector: NSStackView, NSTextFieldDelegate {
         family.addItem(withTitle: "Système")
         family.target = self
         family.action = #selector(changeFamily)
-        family.widthAnchor.constraint(equalToConstant: 144).isActive = true
+        familyWidth.isActive = true
         family.setAccessibilityLabel("Police")
         family.toolTip = "Famille de police"
         sizeField.alignment = .right
@@ -33,7 +37,7 @@ final class TextInspector: NSStackView, NSTextFieldDelegate {
         stepper.action = #selector(stepSize)
         stepper.setAccessibilityLabel("Ajuster la taille du texte")
         for choice in TextWeight.allCases { weight.addItem(withTitle: choice.title) }
-        weight.widthAnchor.constraint(equalToConstant: 99).isActive = true
+        weightWidth.isActive = true
         weight.setAccessibilityLabel("Graisse")
         weight.toolTip = "Graisse de la police"
         weight.target = self
@@ -44,6 +48,7 @@ final class TextInspector: NSStackView, NSTextFieldDelegate {
             let field = NSTextField(labelWithString: value)
             field.font = .systemFont(ofSize: 11)
             field.textColor = AppPalette.secondary
+            labels.append(field)
             return field
         }
         for view in [label("Police"), family, label("Taille"), sizeField, stepper, label("px"), label("Graisse"), weight] {
@@ -64,6 +69,17 @@ final class TextInspector: NSStackView, NSTextFieldDelegate {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    func setCompact(_ compact: Bool) {
+        guard compact != isCompact else { return }
+        isCompact = compact
+        for label in labels { label.isHidden = compact }
+        familyWidth.constant = compact ? 116 : 144
+        weightWidth.constant = compact ? 87 : 99
+        spacing = compact ? 3 : 5
+        setCustomSpacing(compact ? 5 : 12, after: family)
+        setCustomSpacing(compact ? 5 : 12, after: weight)
+    }
 
     private func loadFontFamilies() {
         guard !listedFonts else { return }

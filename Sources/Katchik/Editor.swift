@@ -4,9 +4,15 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
     let canvas: AnnotationCanvas
     private var toolButtons: [ToolbarButton] = []
     private let color = NSColorWell()
+    private let colorLabel = NSTextField(labelWithString: "Couleur")
+    private let swatches = NSStackView()
     private lazy var moreColors = NSButton(image: NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)!,
                                            target: self, action: #selector(showColorPanel))
     private let textInspector = TextInspector()
+    private let adjustmentInspector = AdjustmentInspector()
+    private let numberColor = NSColorWell()
+    private let numberControls = NSStackView()
+    private lazy var automaticInk = NSButton(checkboxWithTitle: "Auto", target: self, action: #selector(toggleAutomaticInk))
     private lazy var cropControls: NSStackView = {
         let apply = ToolbarButton("Appliquer", symbol: "checkmark", style: .primary, help: "Valider le cadre (Entrée)",
                                   target: self, action: #selector(applyCrop))
@@ -75,14 +81,28 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
             toolRow.centerYAnchor.constraint(equalTo: group.centerYAnchor),
             group.heightAnchor.constraint(equalToConstant: 36)
         ])
-        color.colorWellStyle = .minimal
-        color.color = canvas.currentColor
-        color.toolTip = "Couleur de l’annotation"
-        color.setAccessibilityLabel("Couleur de l’annotation")
-        color.target = self
+        let numberLabel = NSTextField(labelWithString: "Numéro")
+        for label in [colorLabel, numberLabel] {
+            label.font = .systemFont(ofSize: 11)
+            label.textColor = AppPalette.secondary
+        }
+        for well in [color, numberColor] {
+            well.colorWellStyle = .minimal
+            well.target = self
+            well.widthAnchor.constraint(equalToConstant: 22).isActive = true
+            well.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        }
         color.action = #selector(changeColor)
-        color.widthAnchor.constraint(equalToConstant: 20).isActive = true
-        color.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        numberColor.action = #selector(changeNumberColor)
+        numberColor.toolTip = "Couleur du numéro de l’étape"
+        numberColor.setAccessibilityLabel("Couleur du numéro de l’étape")
+        automaticInk.controlSize = .small
+        automaticInk.font = .systemFont(ofSize: 11)
+        automaticInk.toolTip = "Choisir automatiquement un numéro clair ou foncé selon la couleur du cercle"
+        automaticInk.setAccessibilityLabel("Couleur automatique du numéro")
+        numberControls.spacing = 5
+        numberControls.alignment = .centerY
+        for view in [numberLabel, numberColor, automaticInk] { numberControls.addArrangedSubview(view) }
         moreColors.isBordered = false
         moreColors.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
         moreColors.contentTintColor = AppPalette.secondary
@@ -90,10 +110,10 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
         moreColors.setAccessibilityLabel("Ouvrir le nuancier macOS")
         moreColors.widthAnchor.constraint(equalToConstant: 18).isActive = true
         moreColors.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        let swatches = NSStackView(views: [color, moreColors])
+        for view in [colorLabel, color, moreColors] { swatches.addArrangedSubview(view) }
         swatches.alignment = .centerY
         swatches.spacing = 1
-        swatches.edgeInsets = NSEdgeInsets(top: 0, left: 3, bottom: 0, right: 0)
+        swatches.setCustomSpacing(6, after: colorLabel)
 
         for button in [undoButton, redoButton, deleteButton] { button.showsTitle = false }
         let edits = NSStackView(views: [undoButton, redoButton, deleteButton])
@@ -104,10 +124,18 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
         divider.heightAnchor.constraint(equalToConstant: 22).isActive = true
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let bar = NSStackView(views: [group, swatches, divider, edits, spacer, saveButton, copyButton])
+        let bar = NSStackView(views: [group, spacer, saveButton, copyButton])
         bar.alignment = .centerY
         bar.distribution = .fill
         bar.spacing = 9
+        let flexibleSpace = NSView()
+        flexibleSpace.setContentHuggingPriority(.init(1), for: .horizontal)
+        let options = NSStackView(views: [swatches, textInspector, adjustmentInspector, numberControls,
+                                           cropControls, flexibleSpace, divider, edits])
+        options.spacing = 10
+        options.alignment = .centerY
+        options.setAccessibilityRole(.group)
+        options.setAccessibilityLabel("Options de l’annotation")
         copyButton.widthAnchor.constraint(equalToConstant: 86).isActive = true
         pixels.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         pixels.textColor = AppPalette.secondary
@@ -116,7 +144,7 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
         status.lineBreakMode = .byTruncatingTail
         status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        for view in [bar, textInspector, cropControls, canvas, status, pixels] {
+        for view in [bar, options, canvas, status, pixels] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
@@ -126,12 +154,10 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
             bar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -15),
             bar.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
             bar.heightAnchor.constraint(equalToConstant: 36),
-            textInspector.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 2),
-            textInspector.trailingAnchor.constraint(lessThanOrEqualTo: bar.trailingAnchor),
-            textInspector.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 7),
-            textInspector.heightAnchor.constraint(equalToConstant: 30),
-            cropControls.leadingAnchor.constraint(equalTo: textInspector.leadingAnchor),
-            cropControls.centerYAnchor.constraint(equalTo: textInspector.centerYAnchor),
+            options.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 2),
+            options.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+            options.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 6),
+            options.heightAnchor.constraint(equalToConstant: 32),
             canvas.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             canvas.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             canvas.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 45),
@@ -143,8 +169,11 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
             pixels.bottomAnchor.constraint(equalTo: footerBottom, constant: -8)
         ])
         textInspector.onChange = { [weak self] format in self?.canvas.changeFormat(format) }
+        adjustmentInspector.onChange = { [weak self] value, commit in self?.canvas.changeAdjustment(to: value, commit: commit) }
         canvas.onSelectionChange = { [weak self] in self?.refresh() }
         observeDocument()
+        root.layoutSubtreeIfNeeded()
+        refreshAdjustment()
     }
 
     func display(_ document: ImageDocument, recent: RecentCaptures) {
@@ -182,19 +211,53 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
 
     @objc private func changeColor() { canvas.changeColor(color.color) }
 
+    @objc private func changeNumberColor() { canvas.changeStepNumberColor(numberColor.color) }
+    @objc private func toggleAutomaticInk() {
+        canvas.changeStepNumberColor(automaticInk.state == .on ? nil : numberColor.color)
+    }
+
     @objc private func showColorPanel() { color.activate(true) }
 
     private func updateToolLabels() {
         let width = window?.contentView?.bounds.width ?? 820
         for button in toolButtons {
-            button.showsTitle = width >= 1230 || (width >= 745 && button.tag == canvas.tool.rawValue)
+            button.showsTitle = width >= 1080 || button.tag == canvas.tool.rawValue
         }
-        saveButton.showsTitle = width >= 800
+        textInspector.setCompact(width < 910)
     }
 
-    func windowDidResize(_ notification: Notification) { updateToolLabels() }
+    func windowDidResize(_ notification: Notification) {
+        updateToolLabels()
+        window?.contentView?.layoutSubtreeIfNeeded()
+        refreshAdjustment()
+    }
+
+    private func refreshAdjustment() {
+        let adjustment = canvas.adjustment
+        adjustmentInspector.isHidden = adjustment == nil
+        if let adjustment {
+            let value = canvas.adjustmentValue
+            adjustmentInspector.show(adjustment, value: value, range: canvas.range(for: adjustment))
+        }
+        let step = adjustment == .stepDiameter
+        let hadActiveColorWell = color.isActive || numberColor.isActive
+        numberControls.isHidden = !step
+        if step {
+            let custom = canvas.stepNumberColor
+            let ink = custom ?? NSColor(cgColor: automaticStepInk(on: canvas.currentColor.cgColor)) ?? .white
+            if numberColor.color != ink { numberColor.color = ink }
+            automaticInk.state = custom == nil ? .on : .off
+        } else if numberColor.isActive { numberColor.deactivate() }
+        colorLabel.stringValue = step ? "Cercle" : "Couleur"
+        color.toolTip = step ? "Couleur du cercle" : "Couleur de l’annotation"
+        color.setAccessibilityLabel(color.toolTip)
+        swatches.isHidden = !canvas.canChangeColor
+        if swatches.isHidden && color.isActive { color.deactivate() }
+        if hadActiveColorWell && !color.isActive && !numberColor.isActive { NSColorPanel.shared.orderOut(nil) }
+    }
 
     private func refresh() {
+        adjustmentInspector.discardPendingChange()
         canvas.needsDisplay = true
         for button in toolButtons {
             button.state = button.tag == canvas.tool.rawValue ? .on : .off
@@ -208,8 +271,7 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
         undoButton.isEnabled = canvas.document.canUndo
         redoButton.isEnabled = canvas.document.canRedo
         deleteButton.isEnabled = !canvas.selectedIndices.isEmpty
-        color.isEnabled = canvas.canChangeColor
-        moreColors.isEnabled = canvas.canChangeColor
+        refreshAdjustment()
         if color.color != canvas.currentColor { color.color = canvas.currentColor }
         textInspector.show(canvas.currentFormat, enabled: canvas.canFormatText)
         if canvas.selectedIndices.count > 1 {
@@ -309,8 +371,9 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
     override func leaveDocument() {
         finishEditing()
         clearCopyFeedback()
-        if color.isActive { NSColorPanel.shared.orderOut(nil) }
+        if color.isActive || numberColor.isActive { NSColorPanel.shared.orderOut(nil) }
         color.deactivate()
+        numberColor.deactivate()
         canvas.document.onChange = nil
     }
 }

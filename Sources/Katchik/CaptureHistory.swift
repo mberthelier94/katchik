@@ -121,18 +121,20 @@ private enum StoredAnnotation: Codable {
     case text(String, CGPoint, StoredColor, CGFloat)
     case formattedText(String, CGPoint, StoredColor, TextFormat)
     case arrow(CGPoint, CGPoint, StoredColor, CGFloat)
-    case blur(CGRect)
-    case highlighter([CGPoint], StoredColor, CGFloat)
-    case step(CGPoint, StoredColor, CGFloat)
+    case blur(CGRect, radius: CGFloat?)
+    case highlighter([CGPoint], StoredColor, CGFloat, opacity: CGFloat?)
+    case step(CGPoint, StoredColor, CGFloat, numberColor: StoredColor?)
 
     init(_ item: Annotation) throws {
         switch item {
         case let .outline(tool, rect, color, width): self = try .outline(tool, rect, StoredColor(color), width)
         case let .text(value, point, color, format): self = try .formattedText(value, point, StoredColor(color), format)
         case let .arrow(tail, tip, color, width): self = try .arrow(tail, tip, StoredColor(color), width)
-        case let .blur(rect): self = .blur(rect)
-        case let .highlighter(points, color, width): self = try .highlighter(points, StoredColor(color), width)
-        case let .step(point, color, diameter): self = try .step(point, StoredColor(color), diameter)
+        case let .blur(rect, radius): self = .blur(rect, radius: radius)
+        case let .highlighter(points, color, width, opacity):
+            self = try .highlighter(points, StoredColor(color), width, opacity: opacity)
+        case let .step(point, color, diameter, ink):
+            self = try .step(point, StoredColor(color), diameter, numberColor: ink.map(StoredColor.init))
         }
     }
 
@@ -142,9 +144,10 @@ private enum StoredAnnotation: Codable {
         case let .text(value, point, color, size): return .text(value, point, color.color, size)
         case let .formattedText(value, point, color, format): return .text(value, point, color.color, format)
         case let .arrow(tail, tip, color, width): return .arrow(tail, tip, color.color, width)
-        case let .blur(rect): return .blur(rect)
-        case let .highlighter(points, color, width): return .highlighter(points, color.color, width)
-        case let .step(point, color, diameter): return .step(point, color.color, diameter)
+        case let .blur(rect, radius): return .blur(rect, radius: radius)
+        case let .highlighter(points, color, width, opacity):
+            return .highlighter(points, color.color, width, opacity: opacity ?? Annotation.defaultHighlightOpacity)
+        case let .step(point, color, diameter, ink): return .step(point, color.color, diameter, numberColor: ink?.color)
         }
     }
 }

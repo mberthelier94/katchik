@@ -18,6 +18,8 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
     var onSelectionChange: (() -> Void)?
     private var ink = NSColor(srgbRed: 0.84, green: 0.25, blue: 0.16, alpha: 1)
     private var markerInk = NSColor(srgbRed: 1, green: 0.83, blue: 0.08, alpha: 1)
+    private var preferredAdjustments: [DrawingTool: CGFloat] = [:]
+    private var preferredNumberColor: NSColor?
     private var preferredText: TextFormat?
     private var drag: Drag?
     private var preview: Annotation?
@@ -81,8 +83,63 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
     }
     var currentFormat: TextFormat { field != nil ? editingFormat : selectedAnnotation?.textFormat ?? nextFormat }
     var canFormatText: Bool { tool != .crop && (field != nil || tool == .text || selectedAnnotation?.textFormat != nil) }
-    private var activeTool: DrawingTool { selectedAnnotation?.tool ?? tool }
-    var canChangeColor: Bool { tool != .crop && selectedIndices.count <= 1 && (field != nil || activeTool != .blur) }
+    private var activeTool: DrawingTool { field != nil ? .text : selectedAnnotation?.tool ?? tool }
+    var canChangeColor: Bool { selectedIndices.count <= 1 && activeTool != .crop && activeTool != .blur }
+    var adjustment: AnnotationAdjustment? {
+        selectedIndices.count <= 1 ? AnnotationAdjustment(tool: activeTool) : nil
+    }
+
+    private func nextValue(for tool: DrawingTool) -> CGFloat {
+        let zoom = scale > 0 ? scale : 1
+        let preferred = preferredAdjustments[tool]
+        switch tool {
+        case .arrow: return preferred ?? (7 / zoom).rounded() / 2
+        case .rectangle, .oval: return preferred ?? (6 / zoom).rounded() / 2
+        case .blur: return preferred ?? Annotation.defaultBlurRadius(for: document.bounds.size)
+        case .highlighter: return preferred ?? Annotation.defaultHighlightOpacity * 100
+        case .step: return min(preferred ?? (30 / zoom).rounded(), visibleBounds.width, visibleBounds.height)
+        default: return 0
+        }
+    }
+
+    var adjustmentValue: CGFloat {
+        selectedAnnotation?.adjustmentValue(in: document.bounds) ?? nextValue(for: activeTool)
+    }
+
+    func range(for adjustment: AnnotationAdjustment) -> ClosedRange<CGFloat> {
+        adjustment.range(in: visibleBounds, including: adjustmentValue, strokeLimit: selectedAnnotation?.maximumStrokeWidth)
+    }
+
+    func changeAdjustment(to value: CGFloat, commit: Bool) {
+        guard let adjustment, value.isFinite else { return }
+        let range = range(for: adjustment)
+        let value = min(max(value, range.lowerBound), range.upperBound)
+        if commit { preferredAdjustments[activeTool] = value }
+        if let index = selectedIndex, let item = selectedAnnotation {
+            let changed = item.adjusted(to: value, in: visibleBounds)
+            if commit {
+                preview = nil
+                if value != adjustmentValue { document.replace(at: index, with: changed) }
+            } else {
+                preview = changed
+            }
+        }
+        if commit { selectionChanged() } else { needsDisplay = true }
+    }
+
+    var stepNumberColor: NSColor? {
+        if case let .step(_, _, _, ink)? = selectedAnnotation { return ink.flatMap(NSColor.init(cgColor:)) }
+        return preferredNumberColor
+    }
+
+    func changeStepNumberColor(_ color: NSColor?) {
+        guard adjustment == .stepDiameter else { return }
+        preferredNumberColor = color
+        if let index = selectedIndex, case let .step(center, fill, diameter, _)? = selectedAnnotation {
+            document.replace(at: index, with: .step(center, fill, diameter, numberColor: color?.cgColor))
+        }
+        selectionChanged()
+    }
 
     var currentColor: NSColor {
         if field != nil { return editingColor }
@@ -205,14 +262,14 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
     }
 
     private var selectionItem: Annotation? {
-        if case .resizing = drag, let preview { return preview }
+        if selectedIndex != nil, let preview { return preview }
         if let index = selectedIndex, let moved = movement.first(where: { $0.index == index }) { return moved.after }
         return selectedAnnotation
     }
 
     private var draft: Annotation? {
         guard markerPoints.count >= 2, scale > 0 else { return preview }
-        return .highlighter(markerPoints, markerInk.cgColor, 18 / scale)
+        return .highlighter(markerPoints, markerInk.cgColor, 18 / scale, opacity: nextValue(for: .highlighter) / 100)
     }
 
     private func selectionFrame(for item: Annotation) -> CGRect {
@@ -296,7 +353,7 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
         ctx.scaleBy(x: scale, y: scale)
         ctx.translateBy(x: -visibleBounds.minX, y: -visibleBounds.minY)
         ctx.interpolationQuality = .high
-        if case let .resizing(index, _, _, _) = drag, let preview {
+        if let index = selectedIndex, let preview {
             document.draw(in: ctx, replacing: index, with: preview)
         } else {
             document.draw(in: ctx, replacing: editingIndex, with: draft, movement: movement)
@@ -454,16 +511,16 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
         switch tool {
         case .arrow:
             guard hypot(end.x - start.x, end.y - start.y) * scale >= 4 else { return nil }
-            return .arrow(start, end, ink.cgColor, 3.5 / scale)
+            return .arrow(start, end, ink.cgColor, nextValue(for: .arrow))
         case .rectangle, .oval, .blur:
             let rect = CGRect(between: start, and: end)
             let side = min(rect.width, rect.height)
             guard side * scale >= 2 else { return nil }
-            if tool == .blur { return .blur(rect) }
-            return .outline(tool, rect, ink.cgColor, min(3 / scale, side / 3))
+            if tool == .blur { return .blur(rect, radius: nextValue(for: .blur)) }
+            return .outline(tool, rect, ink.cgColor, min(nextValue(for: tool), side / 3))
         case .step:
-            let diameter = min(30 / scale, visibleBounds.width, visibleBounds.height)
-            return Annotation.step(end, ink.cgColor, diameter).keptInside(visibleBounds)
+            return Annotation.step(end, ink.cgColor, nextValue(for: .step), numberColor: preferredNumberColor?.cgColor)
+                .keptInside(visibleBounds)
         case .selection, .text, .highlighter, .crop: return nil
         }
     }

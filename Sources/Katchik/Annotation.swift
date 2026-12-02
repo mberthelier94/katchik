@@ -144,13 +144,16 @@ struct ResizeHandle: Equatable {
     }
 }
 
+private let arrowHeadLengthLimit: CGFloat = 0.48
+private let arrowWingRatio: CGFloat = 0.55
+
 private func arrowPath(from tail: CGPoint, to tip: CGPoint, width: CGFloat) -> CGPath {
     let path = CGMutablePath()
     let length = hypot(tip.x - tail.x, tip.y - tail.y)
     guard length > 0, width > 0 else { return path }
     let dx = (tip.x - tail.x) / length, dy = (tip.y - tail.y) / length
-    let head = min(4.5 * width, length * 0.48)
-    let wing = head * 0.55
+    let head = min(4.5 * width, length * arrowHeadLengthLimit)
+    let wing = head * arrowWingRatio
     let shaft = min(width / 2, wing / 2)
     let neck = CGPoint(x: tip.x - head * dx, y: tip.y - head * dy)
     func side(_ point: CGPoint, _ distance: CGFloat) -> CGPoint {
@@ -168,7 +171,13 @@ private func markerPath(_ points: [CGPoint]) -> CGPath {
     return path
 }
 
-private func drawStep(_ number: Int, in circle: CGRect, color: CGColor, context: CGContext) {
+func automaticStepInk(on color: CGColor) -> CGColor {
+    let rgb = NSColor(cgColor: color)?.usingColorSpace(.sRGB) ?? .black
+    let brightness = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
+    return CGColor(gray: brightness > 0.58 ? 0.09 : 1, alpha: 1)
+}
+
+private func drawStep(_ number: Int, in circle: CGRect, color: CGColor, numberColor: CGColor?, context: CGContext) {
     guard circle.width > 0, number > 0 else { return }
     context.setFillColor(color.copy(alpha: 1) ?? color)
     context.fillEllipse(in: circle)
@@ -177,9 +186,7 @@ private func drawStep(_ number: Int, in circle: CGRect, color: CGColor, context:
     context.setLineWidth(ring)
     context.strokeEllipse(in: circle.insetBy(dx: ring / 2, dy: ring / 2))
     let value = String(number)
-    let rgb = NSColor(cgColor: color)?.usingColorSpace(.sRGB) ?? .black
-    let brightness = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
-    let ink = CGColor(gray: brightness > 0.58 ? 0.09 : 1, alpha: 1)
+    let ink = numberColor ?? automaticStepInk(on: color)
     let size = circle.width * min(0.52, 1.12 / CGFloat(value.count))
     let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .bold)
     let line = CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: [
@@ -195,9 +202,23 @@ enum Annotation: Equatable {
     case outline(DrawingTool, CGRect, CGColor, CGFloat)
     case text(String, CGPoint, CGColor, TextFormat)
     case arrow(CGPoint, CGPoint, CGColor, CGFloat)
-    case blur(CGRect)
-    case highlighter([CGPoint], CGColor, CGFloat)
-    case step(CGPoint, CGColor, CGFloat)
+    case blur(CGRect, radius: CGFloat? = nil)
+    case highlighter([CGPoint], CGColor, CGFloat, opacity: CGFloat = defaultHighlightOpacity)
+    case step(CGPoint, CGColor, CGFloat, numberColor: CGColor? = nil)
+
+    static let defaultHighlightOpacity: CGFloat = 0.36
+
+    static func defaultBlurRadius(for size: CGSize) -> CGFloat {
+        min(60, max(8, min(size.width, size.height) * 0.025))
+    }
+
+    var maximumStrokeWidth: CGFloat? {
+        switch self {
+        case let .outline(_, rect, _, _): return min(rect.width, rect.height) / 3
+        case let .arrow(tail, tip, _, _): return hypot(tip.x - tail.x, tip.y - tail.y) * arrowHeadLengthLimit * arrowWingRatio
+        default: return nil
+        }
+    }
 
     // Screenshots saved with Déclic 0.2 use the semibold system font.
     static func text(_ value: String, _ origin: CGPoint, _ color: CGColor, _ size: CGFloat) -> Self {
@@ -206,11 +227,11 @@ enum Annotation: Equatable {
 
     var bounds: CGRect {
         switch self {
-        case let .outline(_, rect, _, _), let .blur(rect): return rect
+        case let .outline(_, rect, _, _), let .blur(rect, _): return rect
         case let .text(value, anchor, color, format): return TextLine(value, anchor: anchor, color: color, format: format).bounds
         case let .arrow(tail, tip, _, width): return arrowPath(from: tail, to: tip, width: width).boundingBoxOfPath
-        case let .highlighter(points, _, width): return markerPath(points).boundingBoxOfPath.insetBy(dx: -width / 2, dy: -width / 2)
-        case let .step(center, _, diameter):
+        case let .highlighter(points, _, width, _): return markerPath(points).boundingBoxOfPath.insetBy(dx: -width / 2, dy: -width / 2)
+        case let .step(center, _, diameter, _):
             return CGRect(x: center.x - diameter / 2, y: center.y - diameter / 2, width: diameter, height: diameter)
         }
     }
@@ -234,7 +255,7 @@ enum Annotation: Equatable {
     var color: CGColor? {
         switch self {
         case let .outline(_, _, color, _), let .text(_, _, color, _), let .arrow(_, _, color, _),
-             let .highlighter(_, color, _), let .step(_, color, _): return color
+             let .highlighter(_, color, _, _), let .step(_, color, _, _): return color
         case .blur: return nil
         }
     }
@@ -244,8 +265,8 @@ enum Annotation: Equatable {
         case let .outline(tool, rect, _, stroke): return .outline(tool, rect, color, stroke)
         case let .text(value, point, _, format): return .text(value, point, color, format)
         case let .arrow(tail, tip, _, width): return .arrow(tail, tip, color, width)
-        case let .highlighter(points, _, width): return .highlighter(points, color, width)
-        case let .step(center, _, diameter): return .step(center, color, diameter)
+        case let .highlighter(points, _, width, opacity): return .highlighter(points, color, width, opacity: opacity)
+        case let .step(center, _, diameter, ink): return .step(center, color, diameter, numberColor: ink)
         case .blur: return self
         }
     }
@@ -268,16 +289,16 @@ enum Annotation: Equatable {
             context.setFillColor(color)
             context.addPath(arrowPath(from: tail, to: tip, width: width))
             context.fillPath()
-        case let .highlighter(points, color, width):
-            context.setAlpha(0.36)
+        case let .highlighter(points, color, width, opacity):
+            context.setAlpha(opacity)
             context.setStrokeColor(color)
             context.setLineCap(.round)
             context.setLineJoin(.round)
             context.setLineWidth(width)
             context.addPath(markerPath(points))
             context.strokePath()
-        case let .step(_, color, _):
-            drawStep(stepNumber, in: bounds, color: color, context: context)
+        case let .step(_, color, _, ink):
+            drawStep(stepNumber, in: bounds, color: color, numberColor: ink, context: context)
         case .blur: break // Applied to the image before drawing the annotations.
         }
     }
@@ -288,10 +309,10 @@ enum Annotation: Equatable {
             let path = arrowPath(from: tail, to: tip, width: width)
             return path.contains(point) || path.copy(strokingWithWidth: tolerance * 2, lineCap: .round,
                                                      lineJoin: .round, miterLimit: 1).contains(point)
-        case let .highlighter(points, _, width):
+        case let .highlighter(points, _, width, _):
             return markerPath(points).copy(strokingWithWidth: width + tolerance * 2, lineCap: .round,
                                            lineJoin: .round, miterLimit: 1).contains(point)
-        case let .step(center, _, diameter):
+        case let .step(center, _, diameter, _):
             return hypot(point.x - center.x, point.y - center.y) <= diameter / 2 + tolerance
         case let .outline(tool, rect, _, stroke):
             func contains(in box: CGRect) -> Bool {
@@ -315,9 +336,9 @@ enum Annotation: Equatable {
         case let .outline(tool, rect, color, stroke): return .outline(tool, rect.offsetBy(dx: dx, dy: dy), color, stroke)
         case let .text(value, point, color, format): return .text(value, moved(point), color, format)
         case let .arrow(tail, tip, color, width): return .arrow(moved(tail), moved(tip), color, width)
-        case let .blur(rect): return .blur(rect.offsetBy(dx: dx, dy: dy))
-        case let .highlighter(points, color, width): return .highlighter(points.map(moved), color, width)
-        case let .step(center, color, diameter): return .step(moved(center), color, diameter)
+        case let .blur(rect, radius): return .blur(rect.offsetBy(dx: dx, dy: dy), radius: radius)
+        case let .highlighter(points, color, width, opacity): return .highlighter(points.map(moved), color, width, opacity: opacity)
+        case let .step(center, color, diameter, ink): return .step(moved(center), color, diameter, numberColor: ink)
         }
     }
 
@@ -333,8 +354,8 @@ enum Annotation: Equatable {
         switch self {
         case let .outline(tool, _, color, stroke):
             return .outline(tool, handle.resizedBox(rect, dx: dx, dy: dy, in: image), color, stroke)
-        case .blur:
-            return .blur(handle.resizedBox(rect, dx: dx, dy: dy, in: image))
+        case let .blur(_, radius):
+            return .blur(handle.resizedBox(rect, dx: dx, dy: dy, in: image), radius: radius)
         case let .arrow(tail, tip, color, width):
             let moving = handle.x < 0 ? tail : tip
             let anchor = handle.x < 0 ? tip : tail
@@ -342,17 +363,17 @@ enum Annotation: Equatable {
                                 y: min(max(image.minY, moving.y + dy), image.maxY))
             guard hypot(point.x - anchor.x, point.y - anchor.y) >= 1 else { return self }
             return handle.x < 0 ? .arrow(point, tip, color, width) : .arrow(tail, point, color, width)
-        case let .highlighter(points, color, width):
+        case let .highlighter(points, color, width, opacity):
             let factor = max(1 / max(1, width), handle.uniformScale(for: rect, dx: dx, dy: dy, in: image))
             let scaled = points.map { CGPoint(x: fixed.x + ($0.x - fixed.x) * factor,
                                                y: fixed.y + ($0.y - fixed.y) * factor) }
-            return Self.highlighter(scaled, color, width * factor).keptInside(image)
-        case let .step(_, color, diameter):
+            return Self.highlighter(scaled, color, width * factor, opacity: opacity).keptInside(image)
+        case let .step(_, color, diameter, ink):
             let factor = handle.uniformScale(for: rect, dx: dx, dy: dy, in: image)
             let size = max(min(8, diameter), diameter * factor)
             let center = CGPoint(x: fixed.x + CGFloat(handle.x) * size / 2,
                                  y: fixed.y + CGFloat(handle.y) * size / 2)
-            return Self.step(center, color, size).keptInside(image)
+            return Self.step(center, color, size, numberColor: ink).keptInside(image)
         case let .text(value, anchor, color, current):
             var format = current
             format.size = max(1, current.size * handle.uniformScale(for: rect, dx: dx, dy: dy, in: image))

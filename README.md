@@ -40,6 +40,10 @@ Sur l’**Accueil**, cliquez sur le raccourci d’une action pour le modifier.
 
 Écrivez du texte ou dessinez un rectangle, un ovale ou une flèche. Le texte accepte plusieurs polices et tailles, avec gras, italique, soulignement et barré. **Surligneur** trace un trait translucide à main levée. **Flou** s’applique à la zone d’image délimitée en glissant.
 
+La barre sous les outils regroupe la couleur, **Annuler** et **Rétablir**. Un curseur règle l’épaisseur des flèches, rectangles et ovales, le rayon du flou ou l’opacité du surligneur. Pour une **Étape**, choisissez le diamètre et la couleur du cercle, ainsi que la couleur du numéro. **Auto** adapte le numéro au fond du cercle.
+
+Réglez l’outil avant de dessiner ou cliquez sur une annotation avec **Sélection** pour la modifier. Le résultat apparaît pendant le glissement du curseur et **⌘Z** annule le réglage en un seul geste.
+
 Cliquez avec **Étape** pour poser un numéro cerclé. Tapez aussitôt pour écrire une légende à côté du numéro, puis validez avec **Entrée**. Un autre clic pose le numéro suivant. Chaque image commence à 1. Les numéros se suivent automatiquement après la suppression d’une étape.
 
 Pour légender une étape déjà posée, cliquez sur son numéro avec **Sélection** et commencez à écrire. L’éditeur active **Texte** dès la première lettre. Le numéro et sa légende se déplacent ensemble. Double-cliquez sur le texte pour le modifier. Un clic droit sur l’un des deux permet de **Dissocier la légende**. Pour rattacher un texte existant, sélectionnez-le avec l’étape puis choisissez **Lier la légende à l’étape** par clic droit.
