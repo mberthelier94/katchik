@@ -161,6 +161,62 @@ final class MovieTests: XCTestCase {
         XCTAssertThrowsError(try movie.fileURL())
     }
 
+    @MainActor func testHistoryLimitReviewsBothMediaAndKeepsRecordedFiles() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let trash = root.appendingPathComponent("Corbeille")
+        try fm.createDirectory(at: trash, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let library = root.appendingPathComponent("Historique")
+        let suite = "KatchikTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = CaptureHistory(directory: library, defaults: defaults, trashFolder: { url in
+            try fm.moveItem(at: url, to: trash.appendingPathComponent(url.lastPathComponent))
+        })
+        let source = root.appendingPathComponent("Original.mp4")
+        try await Self.writeTestMovie(at: source)
+        let image = try XCTUnwrap(imageContext(width: 8, height: 8, colorSpace: nil).makeImage())
+        let doc = ImageDocument(image)
+        func addPhoto(at seconds: Double) async throws -> CaptureRecord {
+            let photo = CaptureRecord(image: image, date: Date(timeIntervalSince1970: seconds))
+            try await history.archive(photo, document: doc)
+            return photo
+        }
+        let oldest = try await addPhoto(at: 1)
+        let movie = try await history.archiveMovie(at: source, date: Date(timeIntervalSince1970: 2))
+        _ = try await addPhoto(at: 3)
+        try history.togglePin(for: oldest)
+
+        let reviewed = try history.planLimit(1)
+        XCTAssertEqual(reviewed.removals.map(\.id), [oldest.id, movie.id])
+        XCTAssertEqual(reviewed.photoCount, 1)
+        XCTAssertEqual(reviewed.videoCount, 1)
+        XCTAssertEqual(reviewed.pinnedCount, 1)
+        XCTAssertEqual(history.entries.count, 3)
+        XCTAssertEqual(history.maximum, 200)
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: trash.path).isEmpty)
+
+        let latest = try await addPhoto(at: 4)
+        XCTAssertFalse(try history.applyLimit(reviewed))
+        XCTAssertEqual(history.entries.count, 4)
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: trash.path).isEmpty)
+        let fresh = try history.planLimit(1)
+        XCTAssertEqual(fresh.photoCount, 2)
+        XCTAssertEqual(fresh.videoCount, 1)
+        XCTAssertTrue(try history.applyLimit(fresh))
+        XCTAssertEqual(history.entries, [latest])
+        XCTAssertEqual(CaptureHistory(directory: library, defaults: defaults).maximum, 1)
+        XCTAssertTrue(fm.fileExists(atPath: source.path))
+
+        let second = root.appendingPathComponent("Suivante.mp4")
+        try fm.copyItem(at: source, to: second)
+        let last = try await history.archiveMovie(at: second, date: Date(timeIntervalSince1970: 5))
+        XCTAssertEqual(history.entries, [last])
+        XCTAssertTrue(fm.fileExists(atPath: source.path))
+        XCTAssertTrue(fm.fileExists(atPath: second.path))
+    }
+
     // Generate the input media without reading a display, microphone, or sound output.
     private static func writeTestMovie(at url: URL) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)

@@ -62,6 +62,8 @@ Dans **Tout voir**, le bouton **…** et le clic droit donnent accès aux action
 
 Pour supprimer une image, choisissez **Placer dans la corbeille**. Pour une vidéo, **Retirer de l’historique** enlève l’entrée de la galerie et conserve le fichier vidéo.
 
+Dans **Historique › Réglages…**, choisissez le nombre maximal de captures à conserver ou **Illimité**. Par défaut, les photos et vidéos partagent 200 places, épingles comprises. Lors d’un nouvel ajout, Katchik retire les plus anciennes pour respecter cette limite. Si l’application d’un réglage entraîne un retrait immédiat, Katchik affiche le nombre de photos et de vidéos concernées avant de demander confirmation.
+
 ## Compatibilité
 
 | macOS | Fonctionnalités |

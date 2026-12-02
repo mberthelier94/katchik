@@ -190,15 +190,52 @@ private actor HistoryPreviews {
     }
 }
 
+struct HistoryLimitChange {
+    let maximum: Int?
+    let removals: [CaptureRecord]
+
+    var videoCount: Int { removals.filter { $0.movie != nil }.count }
+    var photoCount: Int { removals.count - videoCount }
+    var pinnedCount: Int { removals.filter(\.isPinned).count }
+}
+
+private enum HistoryLimitError: LocalizedError {
+    case invalid
+    case removalFailed(Int, Error)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalid:
+            return "Saisissez un nombre entier supérieur à zéro."
+        case let .removalFailed(removed, error):
+            let count = removed > 1 ? "\(removed) captures retirées" : "\(removed) capture retirée"
+            return "Nettoyage interrompu. \(count). \(error.localizedDescription)"
+        }
+    }
+}
+
 @MainActor final class CaptureHistory: ObservableObject {
+    static let defaultMaximum = 200
+    private static let maximumKey = "historyMaximum"
+
     @Published private(set) var entries: [CaptureRecord] = []
     @Published private(set) var loadNotice: String?
+    @Published private(set) var limitNotice: String?
+    @Published private(set) var maximum: Int?
     private let root: URL
+    private let defaults: UserDefaults
+    private let trashFolder: (URL) throws -> Void
     private let previews = HistoryPreviews()
     private var loaded = false
 
-    init(directory: URL = URL.applicationSupportDirectory.appending(path: "fr.lumafr.declic/Captures")) {
+    init(directory: URL = URL.applicationSupportDirectory.appending(path: "fr.lumafr.declic/Captures"),
+         defaults: UserDefaults = .standard,
+         trashFolder: @escaping (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) {
         root = directory
+        self.defaults = defaults
+        self.trashFolder = trashFolder
+        let saved = defaults.object(forKey: Self.maximumKey) as? Int ?? Self.defaultMaximum
+        maximum = saved == 0 ? nil : (saved > 0 ? saved : Self.defaultMaximum)
     }
 
     func load() throws {
@@ -251,10 +288,11 @@ private actor HistoryPreviews {
         try fm.moveItem(at: stage, to: root.appendingPathComponent(record.id))
     }
 
-    private func include(_ record: CaptureRecord) {
-        if entries.contains(where: { $0.id == record.id }) { return }
+    private func include(_ record: CaptureRecord) -> Bool {
+        guard !entries.contains(where: { $0.id == record.id }) else { return false }
         let index = entries.firstIndex { Self.newestFirst(record, $0) } ?? entries.endIndex
         entries.insert(record, at: index)
+        return true
     }
 
     func archive(_ record: CaptureRecord, document: ImageDocument, png: Data? = nil) async throws {
@@ -264,7 +302,8 @@ private actor HistoryPreviews {
         try await Task.detached(priority: .userInitiated) {
             try Self.write(record, png: png ?? ImageOutput.encoded(image), into: root)
         }.value
-        include(record)
+        let added = include(record)
+        defer { if added { enforceMaximum() } }
         // The editor can already be in use while a large original is being written.
         if document.canUndo || document.canRedo { try saveEdits(document, for: record) }
     }
@@ -287,7 +326,7 @@ private actor HistoryPreviews {
             let png = poster.flatMap { try? ImageOutput.encoded($0) }
             try Self.write(record, png: png, into: root)
         }.value
-        include(record)
+        if include(record) { enforceMaximum() }
     }
 
     func saveEdits(_ document: ImageDocument, for record: CaptureRecord) throws {
@@ -348,13 +387,65 @@ private actor HistoryPreviews {
             }
             return record
         }.value
-        include(record)
+        if include(record) { enforceMaximum() }
         return record
     }
 
     func moveToTrash(_ record: CaptureRecord) throws {
         guard entries.contains(where: { $0.id == record.id }) else { return }
-        try FileManager.default.trashItem(at: root.appendingPathComponent(record.id), resultingItemURL: nil)
-        entries.removeAll { $0.id == record.id }
+        try trash([record])
+    }
+
+    func planLimit(_ maximum: Int?) throws -> HistoryLimitChange {
+        if let maximum, maximum < 1 { throw HistoryLimitError.invalid }
+        try load()
+        return HistoryLimitChange(maximum: maximum, removals: oldestAbove(maximum))
+    }
+
+    /// Validate the reviewed list before deleting anything. Captures can arrive while a sheet is open.
+    func applyLimit(_ reviewed: HistoryLimitChange) throws -> Bool {
+        let current = try planLimit(reviewed.maximum)
+        guard reviewed.removals.map(\.id) == current.removals.map(\.id),
+              reviewed.pinnedCount == current.pinnedCount else { return false }
+        try trim(current.removals)
+        maximum = current.maximum
+        defaults.set(current.maximum ?? 0, forKey: Self.maximumKey)
+        limitNotice = nil
+        return true
+    }
+
+    private func oldestAbove(_ maximum: Int?) -> [CaptureRecord] {
+        guard let maximum, entries.count > maximum else { return [] }
+        return Array(entries.suffix(entries.count - maximum).reversed())
+    }
+
+    private func enforceMaximum() {
+        do {
+            try trim(oldestAbove(maximum))
+            if limitNotice != nil { limitNotice = nil }
+        } catch {
+            limitNotice = "La limite d’historique n’a pas pu être appliquée. \(error.localizedDescription)"
+        }
+    }
+
+    private func trim(_ records: [CaptureRecord]) throws {
+        let before = entries.count
+        do { try trash(records) }
+        catch { throw HistoryLimitError.removalFailed(before - entries.count, error) }
+    }
+
+    private func trash(_ records: [CaptureRecord]) throws {
+        var removed: Set<String> = []
+        defer {
+            if !removed.isEmpty { entries.removeAll { removed.contains($0.id) } }
+        }
+        for record in records {
+            let folder = root.appendingPathComponent(record.id)
+            do { try trashFolder(folder) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                // If the archived folder was already removed outside Katchik, forget its entry.
+            }
+            removed.insert(record.id)
+        }
     }
 }

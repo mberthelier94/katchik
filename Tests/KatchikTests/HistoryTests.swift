@@ -207,4 +207,85 @@ final class HistoryTests: XCTestCase {
         try nextLaunch.load()
         XCTAssertEqual(nextLaunch.entries, [latest, older])
     }
+
+    @MainActor func testDefaultHistoryTrimsOldestAt201AndUnlimitedPersists() async throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: folder) }
+        let trash = folder.appendingPathComponent("Corbeille")
+        try fm.createDirectory(at: trash, withIntermediateDirectories: true)
+        let path = folder.appendingPathComponent("Captures")
+        let suite = "KatchikTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func makeStore(_ defaults: UserDefaults) -> CaptureHistory {
+            CaptureHistory(directory: path, defaults: defaults, trashFolder: { url in
+                try fm.moveItem(at: url, to: trash.appendingPathComponent(url.lastPathComponent))
+            })
+        }
+        let store = makeStore(defaults)
+        XCTAssertEqual(store.maximum, 200)
+        let document = ImageDocument(try image(8))
+        let png = try ImageOutput.encoded(document.original)
+        func photo(_ index: Int) -> CaptureRecord {
+            CaptureRecord(image: document.original, date: Date(timeIntervalSince1970: Double(index)), id: "capture-\(index)")
+        }
+        for index in 0..<200 { try await store.archive(photo(index), document: document, png: png) }
+        try store.togglePin(for: photo(0))
+        XCTAssertEqual(store.entries.count, 200)
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: trash.path).isEmpty)
+
+        try await store.archive(photo(200), document: document, png: png)
+        XCTAssertEqual(store.entries.map(\.id), (1...200).reversed().map { photo($0).id })
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: trash.path), [photo(0).id])
+        let reloaded = makeStore(defaults)
+        try reloaded.load()
+        XCTAssertEqual(reloaded.entries.count, 200)
+        let unlimited = try reloaded.planLimit(nil)
+        XCTAssertTrue(unlimited.removals.isEmpty)
+        XCTAssertTrue(try reloaded.applyLimit(unlimited))
+
+        let nextLaunch = makeStore(try XCTUnwrap(UserDefaults(suiteName: suite)))
+        XCTAssertNil(nextLaunch.maximum)
+        try await nextLaunch.archive(photo(201), document: document, png: png)
+        XCTAssertEqual(nextLaunch.entries.count, 201)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: trash.path), [photo(0).id])
+    }
+
+    @MainActor func testInterruptedCleanupUpdatesHistoryAndKeepsPreviousLimitUntilRetry() async throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: folder) }
+        let trash = folder.appendingPathComponent("Corbeille")
+        try fm.createDirectory(at: trash, withIntermediateDirectories: true)
+        let path = folder.appendingPathComponent("Captures")
+        let suite = "KatchikTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var fail = true
+        let store = CaptureHistory(directory: path, defaults: defaults, trashFolder: { url in
+            if fail, url.lastPathComponent == "capture-1" { throw CocoaError(.fileWriteNoPermission) }
+            try fm.moveItem(at: url, to: trash.appendingPathComponent(url.lastPathComponent))
+        })
+        let document = ImageDocument(try image(8))
+        for index in 0..<4 {
+            let record = CaptureRecord(image: document.original, date: Date(timeIntervalSince1970: Double(index)), id: "capture-\(index)")
+            try await store.archive(record, document: document)
+        }
+        XCTAssertThrowsError(try store.planLimit(0))
+        let plan = try store.planLimit(1)
+        XCTAssertThrowsError(try store.applyLimit(plan))
+        XCTAssertEqual(store.maximum, 200)
+        XCTAssertEqual(store.entries.map(\.id), ["capture-3", "capture-2", "capture-1"])
+        let reloaded = CaptureHistory(directory: path, defaults: defaults)
+        try reloaded.load()
+        XCTAssertEqual(reloaded.maximum, 200)
+        XCTAssertEqual(reloaded.entries, store.entries)
+
+        fail = false
+        XCTAssertTrue(try store.applyLimit(store.planLimit(1)))
+        XCTAssertEqual(store.maximum, 1)
+        XCTAssertEqual(store.entries.map(\.id), ["capture-3"])
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: trash.path)), ["capture-0", "capture-1", "capture-2"])
+    }
 }

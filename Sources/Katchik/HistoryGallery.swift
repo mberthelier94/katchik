@@ -139,6 +139,7 @@ struct HistoryGallery: View {
     let togglePin: (CaptureRecord) -> Void
     let remove: (CaptureRecord) -> Void
     let importImages: () -> Void
+    let showSettings: () -> Void
     var focusedCaptureID: String?
     var scrollRequest = UUID()
     private let columns = [GridItem(.adaptive(minimum: 150, maximum: 240), spacing: 16, alignment: .top)]
@@ -152,10 +153,15 @@ struct HistoryGallery: View {
                 Spacer()
                 Button(action: importImages) { Label("Importer…", systemImage: "square.and.arrow.down") }
                     .help("Ajouter des captures PNG existantes")
+                Button(action: showSettings) { Label("Réglages…", systemImage: "gearshape") }
+                    .help("Ouvrir les réglages de l’historique")
             }
             .padding(.horizontal, 20).padding(.vertical, 12)
             Divider()
             if let notice = history.loadNotice {
+                Text(notice).foregroundStyle(.secondary).padding(8)
+            }
+            if let notice = history.limitNotice {
                 Text(notice).foregroundStyle(.secondary).padding(8)
             }
             if history.entries.isEmpty {

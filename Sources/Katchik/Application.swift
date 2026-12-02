@@ -19,6 +19,7 @@ import ScreenCaptureKit
     private let history: CaptureHistory
     private let present: @MainActor (NSWindowController) -> Void
     private var gallery: HistoryWindow?
+    private var historySettingsWindow: HistorySettingsWindow?
     private var editor: CaptureEditorWindow?
     private var exportingMovies: Set<String> = []
     private var pendingArchives = 0
@@ -37,7 +38,7 @@ import ScreenCaptureKit
         shortcuts = GlobalShortcuts(defaults: defaults)
         self.pasteboard = pasteboard
         self.downloads = downloads
-        self.history = history ?? CaptureHistory()
+        self.history = history ?? CaptureHistory(defaults: defaults)
         self.present = present ?? Self.bringToFront
     }
 
@@ -169,6 +170,9 @@ import ScreenCaptureKit
             options.target = self
             options.isEnabled = moviePhase == .idle && !capturing
         }
+        let historyOptions = menu.addItem(withTitle: "Réglages de l’historique…", action: #selector(showHistorySettings), keyEquivalent: "")
+        historyOptions.target = self
+        historyOptions.isEnabled = !capturing
         menu.addItem(withTitle: "Raccourcis…", action: #selector(showLauncher), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quitter Katchik", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -272,7 +276,8 @@ import ScreenCaptureKit
         let windows = NSApp.orderedWindows.filter { window in
             window.isVisible && !window.isMiniaturized && window.isOnActiveSpace &&
                 (window === launcher.window || window === gallery?.window ||
-                 window === editor?.window || window === movieSettingsWindow?.window || window is NSColorPanel)
+                 window === editor?.window || window === movieSettingsWindow?.window ||
+                 window === historySettingsWindow?.window || window is NSColorPanel)
         }
         (editor as? MovieEditor)?.playback.player.pause()
         for window in windows { window.orderOut(nil) }
@@ -464,13 +469,29 @@ import ScreenCaptureKit
                                       reveal: { [weak self] in self?.revealRecord($0) },
                                       togglePin: { [weak self] in self?.togglePin($0) },
                                       remove: { [weak self] in self?.removeRecord($0) },
-                                      importImages: { [weak self] in self?.chooseImages() })
+                                      importImages: { [weak self] in self?.chooseImages() },
+                                      showSettings: { [weak self] in self?.showHistorySettings() })
             gallery = HistoryWindow(gallery: view)
         }
         if let gallery {
             gallery.focusCapture(focusingLatest ? history.entries.first?.id : nil)
             present(gallery)
         }
+    }
+
+    @objc func showHistorySettings() {
+        guard !capturing, !waitingToQuit else { return }
+        if let options = historySettingsWindow, options.window?.isVisible == true {
+            present(options)
+            return
+        }
+        (NSApp.keyWindow?.windowController as? CaptureEditorWindow)?.finishEditing()
+        do {
+            try history.load()
+            let options = HistorySettingsWindow(history: history)
+            historySettingsWindow = options
+            present(options)
+        } catch { report(error, title: "Les réglages de l’historique ne peuvent pas être ouverts.") }
     }
 
     func openRecord(_ record: CaptureRecord) {
@@ -585,6 +606,7 @@ import ScreenCaptureKit
         if CaptureAction.available.contains(.video) {
             app.addItem(withTitle: "Réglages vidéo…", action: #selector(showMovieOptions), keyEquivalent: ",").target = self
         }
+        app.addItem(withTitle: "Réglages de l’historique…", action: #selector(showHistorySettings), keyEquivalent: "").target = self
         app.addItem(withTitle: "Raccourcis…", action: #selector(showLauncher), keyEquivalent: CaptureAction.available.contains(.video) ? "" : ",").target = self
         app.addItem(withTitle: "Quitter Katchik", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = submenu("Fichier")
