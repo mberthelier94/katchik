@@ -11,9 +11,11 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
     private(set) var selectedIndex: Int?
     var onSelectionChange: (() -> Void)?
     private var ink = NSColor(srgbRed: 0.84, green: 0.25, blue: 0.16, alpha: 1)
+    private var markerInk = NSColor(srgbRed: 1, green: 0.83, blue: 0.08, alpha: 1)
     private var preferredText: TextFormat?
     private var drag: Drag?
     private var preview: Annotation?
+    private var markerPoints: [CGPoint] = []
     private var field: NSTextField?
     private var editingIndex: Int?
     private var textOrigin = CGPoint.zero
@@ -66,9 +68,13 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
     }
     var currentFormat: TextFormat { field != nil ? editingFormat : selectedAnnotation?.textFormat ?? nextFormat }
     var canFormatText: Bool { field != nil || tool == .text || selectedAnnotation?.textFormat != nil }
+    private var activeTool: DrawingTool { selectedAnnotation?.tool ?? tool }
+    var canChangeColor: Bool { field != nil || activeTool != .blur }
+
     var currentColor: NSColor {
         if field != nil { return editingColor }
-        return selectedAnnotation.flatMap { NSColor(cgColor: $0.color) } ?? ink
+        if let color = selectedAnnotation?.color, let selectedColor = NSColor(cgColor: color) { return selectedColor }
+        return activeTool == .highlighter ? markerInk : ink
     }
 
     private func selectionChanged() {
@@ -112,7 +118,9 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
     }
 
     func changeColor(_ color: NSColor) {
-        ink = color
+        guard canChangeColor else { return }
+        if activeTool == .highlighter { markerInk = color }
+        else { ink = color }
         if field != nil {
             editingColor = color
             styleField()
@@ -136,6 +144,11 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
         return selectedAnnotation
     }
 
+    private var draft: Annotation? {
+        guard markerPoints.count >= 2, scale > 0 else { return preview }
+        return .highlighter(markerPoints, markerInk.cgColor, 18 / scale)
+    }
+
     private func selectionFrame(for item: Annotation) -> CGRect {
         let box = item.bounds.intersection(document.bounds)
         guard !box.isNull, !box.isEmpty else { return .zero }
@@ -144,12 +157,23 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
     }
 
     private func handles(for item: Annotation, in frame: CGRect) -> [ResizeHandle] {
-        var result = ResizeHandle.corners
-        if item.textFormat == nil {
-            if frame.height > 22 { result += ResizeHandle.horizontal }
-            if frame.width > 22 { result += ResizeHandle.vertical }
+        switch item.tool {
+        case .arrow: return ResizeHandle.horizontal
+        case .text, .step, .highlighter: return ResizeHandle.corners
+        default: break
         }
+        var result = ResizeHandle.corners
+        if frame.height > 22 { result += ResizeHandle.horizontal }
+        if frame.width > 22 { result += ResizeHandle.vertical }
         return result
+    }
+
+    private func handlePoint(_ handle: ResizeHandle, for item: Annotation, in frame: CGRect) -> CGPoint {
+        if case let .arrow(tail, tip, _, _) = item {
+            let point = handle.x < 0 ? tail : tip
+            return CGPoint(x: imageFrame.minX + point.x * scale, y: imageFrame.minY + point.y * scale)
+        }
+        return handle.point(in: frame)
     }
 
     private func nearestHandle(to point: CGPoint, of item: Annotation) -> ResizeHandle? {
@@ -158,7 +182,7 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
         var closest: ResizeHandle?
         var radius: CGFloat = 7
         for handle in handles(for: item, in: frame) {
-            let p = handle.point(in: frame)
+            let p = handlePoint(handle, for: item, in: frame)
             let distance = hypot(p.x - point.x, p.y - point.y)
             if distance <= radius {
                 closest = handle
@@ -173,10 +197,11 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
         addCursorRect(imageFrame, cursor: cursor)
         guard field == nil, let item = selectionItem else { return }
         let box = selectionFrame(for: item)
-        if tool == .selection { addCursorRect(box, cursor: .openHand) }
+        if tool == .selection, item.tool != .arrow { addCursorRect(box, cursor: .openHand) }
         for handle in handles(for: item, in: box) {
-            let p = handle.point(in: box)
-            let cursor: NSCursor = handle.x == 0 ? .resizeUpDown : (handle.y == 0 ? .resizeLeftRight : .crosshair)
+            let p = handlePoint(handle, for: item, in: box)
+            let cursor: NSCursor = item.tool == .arrow ? .crosshair :
+                (handle.x == 0 ? .resizeUpDown : (handle.y == 0 ? .resizeLeftRight : .crosshair))
             addCursorRect(CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10), cursor: cursor)
         }
     }
@@ -199,8 +224,7 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
         if case let .transforming(index, _, _, _) = drag, let preview {
             document.draw(in: ctx, replacing: index, with: preview)
         } else {
-            document.draw(in: ctx, replacing: editingIndex)
-            preview?.draw(in: ctx)
+            document.draw(in: ctx, replacing: editingIndex, with: draft)
         }
         ctx.restoreGState()
         if field == nil, let item = selectionItem { drawSelection(item, in: ctx) }
@@ -211,15 +235,17 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
         guard !box.isEmpty else { return }
         ctx.saveGState()
         defer { ctx.restoreGState() }
-        ctx.setStrokeColor(NSColor.white.cgColor)
-        ctx.setLineWidth(2)
-        ctx.stroke(box)
+        if item.tool != .arrow {
+            ctx.setStrokeColor(NSColor.white.cgColor)
+            ctx.setLineWidth(2)
+            ctx.stroke(box)
+        }
         ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
         ctx.setLineWidth(1)
-        ctx.stroke(box)
+        if item.tool != .arrow { ctx.stroke(box) }
         ctx.setFillColor(NSColor.white.cgColor)
         for handle in handles(for: item, in: box) {
-            let p = handle.point(in: box)
+            let p = handlePoint(handle, for: item, in: box)
             let square = CGRect(x: p.x - 3.5, y: p.y - 3.5, width: 7, height: 7)
             ctx.fill(square)
             ctx.stroke(square)
@@ -234,13 +260,12 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
 
     private func hitAnnotation(at point: CGPoint) -> Int? {
         let indexes = document.annotations.indices.reversed()
-        // Prefer visible ink so a hollow outline doesn't hide a label or another outline inside it.
-        for outlineOnly in [true, false] {
-            if let hit = indexes.first(where: { document.annotations[$0].hit(point, tolerance: 4 / scale, outlineOnly: outlineOnly) }) {
-                return hit
-            }
-        }
-        return nil
+        let tolerance = 4 / scale
+        // Ink is painted above blur regions. Hollow outlines only catch clicks inside on the second pass.
+        return indexes.first {
+            let item = document.annotations[$0]
+            return item.tool != .blur && item.hit(point, tolerance: tolerance, outlineOnly: true)
+        } ?? indexes.first { document.annotations[$0].hit(point, tolerance: tolerance, outlineOnly: false) }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -249,7 +274,7 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
         window?.makeFirstResponder(self)
         let local = convert(event.locationInWindow, from: nil)
         let point = imagePoint(local, clipped: false)
-        if let index = selectedIndex, let item = selectedAnnotation, let handle = nearestHandle(to: local, of: item) {
+        if tool != .step, let index = selectedIndex, let item = selectedAnnotation, let handle = nearestHandle(to: local, of: item) {
             drag = .transforming(index: index, original: item, start: point, handle: handle)
             return
         }
@@ -264,9 +289,10 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
         case .text:
             selectedIndex = nil
             beginText(at: point)
-        case .rectangle, .oval:
+        case .rectangle, .oval, .arrow, .blur, .highlighter, .step:
             selectedIndex = nil
             drag = .drawing(point)
+            if tool == .highlighter { markerPoints = [point] }
         }
         selectionChanged()
     }
@@ -276,9 +302,12 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
         let local = convert(event.locationInWindow, from: nil)
         switch drag {
         case let .drawing(start):
-            let rect = CGRect(between: start, and: imagePoint(local))
-            let stroke = min(3 / scale, min(rect.width, rect.height) / 3)
-            preview = .outline(tool, rect, ink.cgColor, stroke)
+            let point = imagePoint(local)
+            if tool == .highlighter, let last = markerPoints.last {
+                if hypot(point.x - last.x, point.y - last.y) * scale >= 1.5 { markerPoints.append(point) }
+            } else {
+                preview = drawing(from: start, to: point)
+            }
         case let .transforming(_, original, start, handle):
             let point = imagePoint(local, clipped: false)
             let dx = point.x - start.x, dy = point.y - start.y
@@ -289,14 +318,32 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
         needsDisplay = true
     }
 
+    private func drawing(from start: CGPoint, to end: CGPoint) -> Annotation? {
+        switch tool {
+        case .arrow:
+            guard hypot(end.x - start.x, end.y - start.y) * scale >= 4 else { return nil }
+            return .arrow(start, end, ink.cgColor, 3.5 / scale)
+        case .rectangle, .oval, .blur:
+            let rect = CGRect(between: start, and: end)
+            let side = min(rect.width, rect.height)
+            guard side * scale >= 2 else { return nil }
+            if tool == .blur { return .blur(rect) }
+            return .outline(tool, rect, ink.cgColor, min(3 / scale, side / 3))
+        case .step:
+            let diameter = min(30 / scale, document.bounds.width, document.bounds.height)
+            return Annotation.step(end, ink.cgColor, diameter).keptInside(document.bounds)
+        case .selection, .text, .highlighter: return nil
+        }
+    }
+
     override func mouseUp(with event: NSEvent) {
         guard let drag else { return }
         mouseDragged(with: event)
-        let result = preview
+        let result = draft
         discardDrag()
         switch drag {
         case .drawing:
-            if case let .outline(_, rect, _, _)? = result, let result, min(rect.width, rect.height) * scale >= 2 {
+            if let result {
                 document.append(result)
                 selectedIndex = document.annotations.count - 1
             } else if let index = hitAnnotation(at: imagePoint(convert(event.locationInWindow, from: nil))) {
@@ -327,6 +374,7 @@ final class AnnotationCanvas: NSView, NSTextFieldDelegate {
     private func discardDrag() {
         drag = nil
         preview = nil
+        markerPoints.removeAll()
         needsDisplay = true
     }
 

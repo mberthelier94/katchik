@@ -38,7 +38,11 @@ Modifiez les raccourcis dans **Raccourcis…**, depuis la barre des menus.
 
 ## Annoter
 
-Écrivez du texte ou dessinez un rectangle et un ovale de couleur. Sélectionnez une annotation pour la déplacer, la redimensionner ou la supprimer. Le texte accepte plusieurs polices et tailles, avec gras, italique, soulignement et barré.
+Écrivez du texte ou dessinez un rectangle, un ovale ou une flèche. Le texte accepte plusieurs polices et tailles, avec gras, italique, soulignement et barré. **Surligneur** trace un trait translucide à main levée. **Flou** s’applique à la zone d’image délimitée en glissant.
+
+Cliquez avec **Étape** pour poser un numéro cerclé. Chaque image commence à 1. Les numéros se suivent automatiquement après la suppression d’une étape.
+
+Sélectionnez une annotation pour la déplacer, la redimensionner ou la supprimer. Les poignées d’une flèche permettent d’ajuster ses deux extrémités.
 
 **Copier** place l’image annotée dans le presse-papiers. **Enregistrer** crée un PNG dans Téléchargements.
 

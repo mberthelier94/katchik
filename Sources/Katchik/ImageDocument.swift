@@ -15,10 +15,10 @@ enum KatchikError: LocalizedError {
 }
 
 enum DrawingTool: Int, CaseIterable, Codable {
-    // The first three raw values are used by existing capture files.
-    case text = 0, rectangle, oval, selection
+    // Keep the existing raw values for archived captures.
+    case text = 0, rectangle, oval, selection, arrow, blur, highlighter, step
 
-    static let toolbarOrder: [Self] = [.selection, .text, .rectangle, .oval]
+    static let toolbarOrder: [Self] = [.selection, .text, .arrow, .rectangle, .oval, .highlighter, .blur, .step]
 
     var title: String {
         switch self {
@@ -26,6 +26,10 @@ enum DrawingTool: Int, CaseIterable, Codable {
         case .rectangle: return "Rectangle"
         case .oval: return "Ovale"
         case .selection: return "Sélection"
+        case .arrow: return "Flèche"
+        case .blur: return "Flou"
+        case .highlighter: return "Surligneur"
+        case .step: return "Étape"
         }
     }
 
@@ -35,6 +39,10 @@ enum DrawingTool: Int, CaseIterable, Codable {
         case .rectangle: return "rectangle"
         case .oval: return "oval"
         case .selection: return "cursorarrow"
+        case .arrow: return "arrow.up.right"
+        case .blur: return "drop.halffull"
+        case .highlighter: return "highlighter"
+        case .step: return "1.circle"
         }
     }
 }
@@ -49,6 +57,7 @@ struct AnnotationEdit: Codable {
 
 final class ImageDocument {
     let original: CGImage
+    private let renderer: AnnotationRenderer
     private(set) var annotations: [Annotation]
     private(set) var undoStack: [AnnotationEdit]
     private(set) var redoStack: [AnnotationEdit]
@@ -59,6 +68,7 @@ final class ImageDocument {
     init(_ image: CGImage, annotations: [Annotation] = [], undoStack: [AnnotationEdit]? = nil,
          redoStack: [AnnotationEdit] = []) {
         original = image
+        renderer = AnnotationRenderer(image)
         self.annotations = annotations
         self.undoStack = undoStack ?? annotations.enumerated().map { AnnotationEdit(index: $0.offset, before: nil, after: $0.element) }
         self.redoStack = redoStack
@@ -115,19 +125,22 @@ final class ImageDocument {
         onChange?(edit)
     }
 
-    func draw(in context: CGContext, replacing index: Int? = nil, with preview: Annotation? = nil) {
-        context.draw(original, in: bounds)
-        for (i, item) in annotations.enumerated() {
-            if i == index { preview?.draw(in: context) }
-            else { item.draw(in: context) }
+    @discardableResult
+    func draw(in context: CGContext, replacing index: Int? = nil, with preview: Annotation? = nil) -> Bool {
+        var layers = annotations
+        if let index, layers.indices.contains(index) {
+            if let preview { layers[index] = preview }
+            else { layers.remove(at: index) }
+        } else if let preview {
+            layers.append(preview)
         }
+        return renderer.draw(layers, in: context)
     }
 
     func rendered() throws -> CGImage {
         guard !annotations.isEmpty else { return original }
         let context = try imageContext(width: original.width, height: original.height, colorSpace: original.colorSpace)
-        draw(in: context)
-        guard let output = context.makeImage() else { throw KatchikError.image }
+        guard draw(in: context), let output = context.makeImage() else { throw KatchikError.image }
         return output
     }
 }

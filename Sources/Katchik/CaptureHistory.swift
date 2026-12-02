@@ -87,11 +87,19 @@ private enum StoredAnnotation: Codable {
     case outline(DrawingTool, CGRect, StoredColor, CGFloat)
     case text(String, CGPoint, StoredColor, CGFloat)
     case formattedText(String, CGPoint, StoredColor, TextFormat)
+    case arrow(CGPoint, CGPoint, StoredColor, CGFloat)
+    case blur(CGRect)
+    case highlighter([CGPoint], StoredColor, CGFloat)
+    case step(CGPoint, StoredColor, CGFloat)
 
     init(_ item: Annotation) throws {
         switch item {
         case let .outline(tool, rect, color, width): self = try .outline(tool, rect, StoredColor(color), width)
         case let .text(value, point, color, format): self = try .formattedText(value, point, StoredColor(color), format)
+        case let .arrow(tail, tip, color, width): self = try .arrow(tail, tip, StoredColor(color), width)
+        case let .blur(rect): self = .blur(rect)
+        case let .highlighter(points, color, width): self = try .highlighter(points, StoredColor(color), width)
+        case let .step(point, color, diameter): self = try .step(point, StoredColor(color), diameter)
         }
     }
 
@@ -100,6 +108,10 @@ private enum StoredAnnotation: Codable {
         case let .outline(tool, rect, color, width): return .outline(tool, rect, color.color, width)
         case let .text(value, point, color, size): return .text(value, point, color.color, size)
         case let .formattedText(value, point, color, format): return .text(value, point, color.color, format)
+        case let .arrow(tail, tip, color, width): return .arrow(tail, tip, color.color, width)
+        case let .blur(rect): return .blur(rect)
+        case let .highlighter(points, color, width): return .highlighter(points, color.color, width)
+        case let .step(point, color, diameter): return .step(point, color.color, diameter)
         }
     }
 }
@@ -168,10 +180,9 @@ private actor HistoryPreviews {
         var image = small
         if !annotations.isEmpty {
             let ctx = try imageContext(width: small.width, height: small.height, colorSpace: small.colorSpace)
-            ctx.draw(small, in: CGRect(x: 0, y: 0, width: small.width, height: small.height))
             ctx.scaleBy(x: CGFloat(small.width) / CGFloat(record.width), y: CGFloat(small.height) / CGFloat(record.height))
-            for item in annotations { item.draw(in: ctx) }
-            guard let rendered = ctx.makeImage() else { throw KatchikError.image }
+            let renderer = AnnotationRenderer(small, size: CGSize(width: record.width, height: record.height))
+            guard renderer.draw(annotations, in: ctx), let rendered = ctx.makeImage() else { throw KatchikError.image }
             image = rendered
         }
         cache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)

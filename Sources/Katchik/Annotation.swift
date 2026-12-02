@@ -109,11 +109,85 @@ struct ResizeHandle: Equatable {
     func point(in rect: CGRect) -> CGPoint {
         CGPoint(x: rect.midX + CGFloat(x) * rect.width / 2, y: rect.midY + CGFloat(y) * rect.height / 2)
     }
+
+    func resizedBox(_ rect: CGRect, dx: CGFloat, dy: CGFloat, in image: CGRect) -> CGRect {
+        let moving = point(in: rect)
+        let fixed = opposite.point(in: rect)
+        let nextX = min(max(image.minX, moving.x + dx), image.maxX)
+        let nextY = min(max(image.minY, moving.y + dy), image.maxY)
+        let width = x == 0 ? rect.width : max(min(2, rect.width), CGFloat(x) * (nextX - fixed.x))
+        let height = y == 0 ? rect.height : max(min(2, rect.height), CGFloat(y) * (nextY - fixed.y))
+        return CGRect(x: x < 0 ? fixed.x - width : rect.minX,
+                      y: y < 0 ? fixed.y - height : rect.minY, width: width, height: height)
+    }
+
+    func uniformScale(for rect: CGRect, dx: CGFloat, dy: CGFloat, in image: CGRect) -> CGFloat {
+        let visible = rect.intersection(image)
+        let fx = 1 + CGFloat(x) * dx / max(1, visible.width)
+        let fy = 1 + CGFloat(y) * dy / max(1, visible.height)
+        let factor = abs(fx - 1) > abs(fy - 1) ? fx : fy
+        let fixed = opposite.point(in: rect)
+        let roomX = x > 0 ? image.maxX - fixed.x : fixed.x - image.minX
+        let roomY = y > 0 ? image.maxY - fixed.y : fixed.y - image.minY
+        let maximum = max(1, min(roomX / max(1, rect.width), roomY / max(1, rect.height)))
+        return min(factor, maximum)
+    }
+}
+
+private func arrowPath(from tail: CGPoint, to tip: CGPoint, width: CGFloat) -> CGPath {
+    let path = CGMutablePath()
+    let length = hypot(tip.x - tail.x, tip.y - tail.y)
+    guard length > 0, width > 0 else { return path }
+    let dx = (tip.x - tail.x) / length, dy = (tip.y - tail.y) / length
+    let head = min(4.5 * width, length * 0.48)
+    let wing = head * 0.55
+    let shaft = min(width / 2, wing / 2)
+    let neck = CGPoint(x: tip.x - head * dx, y: tip.y - head * dy)
+    func side(_ point: CGPoint, _ distance: CGFloat) -> CGPoint {
+        CGPoint(x: point.x - dy * distance, y: point.y + dx * distance)
+    }
+    path.addLines(between: [side(tail, shaft), side(neck, shaft), side(neck, wing),
+                            tip, side(neck, -wing), side(neck, -shaft), side(tail, -shaft)])
+    path.closeSubpath()
+    return path
+}
+
+private func markerPath(_ points: [CGPoint]) -> CGPath {
+    let path = CGMutablePath()
+    path.addLines(between: points)
+    return path
+}
+
+private func drawStep(_ number: Int, in circle: CGRect, color: CGColor, context: CGContext) {
+    guard circle.width > 0, number > 0 else { return }
+    context.setFillColor(color.copy(alpha: 1) ?? color)
+    context.fillEllipse(in: circle)
+    let ring = circle.width * 0.045
+    context.setStrokeColor(CGColor(gray: 1, alpha: 0.86))
+    context.setLineWidth(ring)
+    context.strokeEllipse(in: circle.insetBy(dx: ring / 2, dy: ring / 2))
+    let value = String(number)
+    let rgb = NSColor(cgColor: color)?.usingColorSpace(.sRGB) ?? .black
+    let brightness = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
+    let ink = CGColor(gray: brightness > 0.58 ? 0.09 : 1, alpha: 1)
+    let size = circle.width * min(0.52, 1.12 / CGFloat(value.count))
+    let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .bold)
+    let line = CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: [
+        .font: font, NSAttributedString.Key(kCTForegroundColorAttributeName as String): ink
+    ]))
+    let glyphs = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+    context.textMatrix = .identity
+    context.textPosition = CGPoint(x: circle.midX - glyphs.midX, y: circle.midY - glyphs.midY)
+    CTLineDraw(line, context)
 }
 
 enum Annotation: Equatable {
     case outline(DrawingTool, CGRect, CGColor, CGFloat)
     case text(String, CGPoint, CGColor, TextFormat)
+    case arrow(CGPoint, CGPoint, CGColor, CGFloat)
+    case blur(CGRect)
+    case highlighter([CGPoint], CGColor, CGFloat)
+    case step(CGPoint, CGColor, CGFloat)
 
     // Screenshots saved with Déclic 0.2 use the semibold system font.
     static func text(_ value: String, _ origin: CGPoint, _ color: CGColor, _ size: CGFloat) -> Self {
@@ -122,8 +196,23 @@ enum Annotation: Equatable {
 
     var bounds: CGRect {
         switch self {
-        case let .outline(_, rect, _, _): return rect
+        case let .outline(_, rect, _, _), let .blur(rect): return rect
         case let .text(value, anchor, color, format): return TextLine(value, anchor: anchor, color: color, format: format).bounds
+        case let .arrow(tail, tip, _, width): return arrowPath(from: tail, to: tip, width: width).boundingBoxOfPath
+        case let .highlighter(points, _, width): return markerPath(points).boundingBoxOfPath.insetBy(dx: -width / 2, dy: -width / 2)
+        case let .step(center, _, diameter):
+            return CGRect(x: center.x - diameter / 2, y: center.y - diameter / 2, width: diameter, height: diameter)
+        }
+    }
+
+    var tool: DrawingTool {
+        switch self {
+        case let .outline(tool, _, _, _): return tool
+        case .text: return .text
+        case .arrow: return .arrow
+        case .blur: return .blur
+        case .highlighter: return .highlighter
+        case .step: return .step
         }
     }
 
@@ -132,9 +221,11 @@ enum Annotation: Equatable {
         return nil
     }
 
-    var color: CGColor {
+    var color: CGColor? {
         switch self {
-        case let .outline(_, _, color, _), let .text(_, _, color, _): return color
+        case let .outline(_, _, color, _), let .text(_, _, color, _), let .arrow(_, _, color, _),
+             let .highlighter(_, color, _), let .step(_, color, _): return color
+        case .blur: return nil
         }
     }
 
@@ -142,10 +233,14 @@ enum Annotation: Equatable {
         switch self {
         case let .outline(tool, rect, _, stroke): return .outline(tool, rect, color, stroke)
         case let .text(value, point, _, format): return .text(value, point, color, format)
+        case let .arrow(tail, tip, _, width): return .arrow(tail, tip, color, width)
+        case let .highlighter(points, _, width): return .highlighter(points, color, width)
+        case let .step(center, _, diameter): return .step(center, color, diameter)
+        case .blur: return self
         }
     }
 
-    func draw(in context: CGContext) {
+    func draw(in context: CGContext, stepNumber: Int) {
         context.saveGState()
         defer { context.restoreGState() }
         switch self {
@@ -159,29 +254,60 @@ enum Annotation: Equatable {
             if tool == .oval { context.strokeEllipse(in: pathRect) } else { context.stroke(pathRect) }
         case let .text(value, origin, color, format):
             TextLine(value, anchor: origin, color: color, format: format).draw(in: context, color: color, format: format)
+        case let .arrow(tail, tip, color, width):
+            context.setFillColor(color)
+            context.addPath(arrowPath(from: tail, to: tip, width: width))
+            context.fillPath()
+        case let .highlighter(points, color, width):
+            context.setAlpha(0.36)
+            context.setStrokeColor(color)
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
+            context.setLineWidth(width)
+            context.addPath(markerPath(points))
+            context.strokePath()
+        case let .step(_, color, _):
+            drawStep(stepNumber, in: bounds, color: color, context: context)
+        case .blur: break // Applied to the image before drawing the annotations.
         }
     }
 
     func hit(_ point: CGPoint, tolerance: CGFloat, outlineOnly: Bool) -> Bool {
-        guard case let .outline(tool, rect, _, stroke) = self else {
+        switch self {
+        case let .arrow(tail, tip, _, width):
+            let path = arrowPath(from: tail, to: tip, width: width)
+            return path.contains(point) || path.copy(strokingWithWidth: tolerance * 2, lineCap: .round,
+                                                     lineJoin: .round, miterLimit: 1).contains(point)
+        case let .highlighter(points, _, width):
+            return markerPath(points).copy(strokingWithWidth: width + tolerance * 2, lineCap: .round,
+                                           lineJoin: .round, miterLimit: 1).contains(point)
+        case let .step(center, _, diameter):
+            return hypot(point.x - center.x, point.y - center.y) <= diameter / 2 + tolerance
+        case let .outline(tool, rect, _, stroke):
+            func contains(in box: CGRect) -> Bool {
+                guard box.width > 0, box.height > 0 else { return false }
+                if tool == .rectangle { return box.contains(point) }
+                let dx = (point.x - box.midX) / (box.width / 2)
+                let dy = (point.y - box.midY) / (box.height / 2)
+                return dx * dx + dy * dy <= 1
+            }
+            guard contains(in: rect.insetBy(dx: -tolerance, dy: -tolerance)) else { return false }
+            let inset = stroke + tolerance
+            return !outlineOnly || min(rect.width, rect.height) <= inset * 2 || !contains(in: rect.insetBy(dx: inset, dy: inset))
+        case .blur, .text:
             return bounds.insetBy(dx: -tolerance, dy: -tolerance).contains(point)
         }
-        func contains(in box: CGRect) -> Bool {
-            guard box.width > 0, box.height > 0 else { return false }
-            if tool == .rectangle { return box.contains(point) }
-            let dx = (point.x - box.midX) / (box.width / 2)
-            let dy = (point.y - box.midY) / (box.height / 2)
-            return dx * dx + dy * dy <= 1
-        }
-        guard contains(in: rect.insetBy(dx: -tolerance, dy: -tolerance)) else { return false }
-        let inset = stroke + tolerance
-        return !outlineOnly || min(rect.width, rect.height) <= inset * 2 || !contains(in: rect.insetBy(dx: inset, dy: inset))
     }
 
     func offset(dx: CGFloat, dy: CGFloat) -> Self {
+        func moved(_ point: CGPoint) -> CGPoint { CGPoint(x: point.x + dx, y: point.y + dy) }
         switch self {
         case let .outline(tool, rect, color, stroke): return .outline(tool, rect.offsetBy(dx: dx, dy: dy), color, stroke)
-        case let .text(value, point, color, format): return .text(value, CGPoint(x: point.x + dx, y: point.y + dy), color, format)
+        case let .text(value, point, color, format): return .text(value, moved(point), color, format)
+        case let .arrow(tail, tip, color, width): return .arrow(moved(tail), moved(tip), color, width)
+        case let .blur(rect): return .blur(rect.offsetBy(dx: dx, dy: dy))
+        case let .highlighter(points, color, width): return .highlighter(points.map(moved), color, width)
+        case let .step(center, color, diameter): return .step(moved(center), color, diameter)
         }
     }
 
@@ -197,26 +323,33 @@ enum Annotation: Equatable {
 
     func resized(_ handle: ResizeHandle, dx: CGFloat, dy: CGFloat, in image: CGRect) -> Self {
         let rect = bounds
-        let moving = handle.point(in: rect)
         let fixed = handle.opposite.point(in: rect)
-        let x = min(max(image.minX, moving.x + dx), image.maxX)
-        let y = min(max(image.minY, moving.y + dy), image.maxY)
         switch self {
         case let .outline(tool, _, color, stroke):
-            let w = handle.x == 0 ? rect.width : max(min(2, rect.width), CGFloat(handle.x) * (x - fixed.x))
-            let h = handle.y == 0 ? rect.height : max(min(2, rect.height), CGFloat(handle.y) * (y - fixed.y))
-            return .outline(tool, CGRect(x: handle.x < 0 ? fixed.x - w : rect.minX,
-                                         y: handle.y < 0 ? fixed.y - h : rect.minY, width: w, height: h), color, stroke)
+            return .outline(tool, handle.resizedBox(rect, dx: dx, dy: dy, in: image), color, stroke)
+        case .blur:
+            return .blur(handle.resizedBox(rect, dx: dx, dy: dy, in: image))
+        case let .arrow(tail, tip, color, width):
+            let moving = handle.x < 0 ? tail : tip
+            let anchor = handle.x < 0 ? tip : tail
+            let point = CGPoint(x: min(max(image.minX, moving.x + dx), image.maxX),
+                                y: min(max(image.minY, moving.y + dy), image.maxY))
+            guard hypot(point.x - anchor.x, point.y - anchor.y) >= 1 else { return self }
+            return handle.x < 0 ? .arrow(point, tip, color, width) : .arrow(tail, point, color, width)
+        case let .highlighter(points, color, width):
+            let factor = max(1 / max(1, width), handle.uniformScale(for: rect, dx: dx, dy: dy, in: image))
+            let scaled = points.map { CGPoint(x: fixed.x + ($0.x - fixed.x) * factor,
+                                               y: fixed.y + ($0.y - fixed.y) * factor) }
+            return Self.highlighter(scaled, color, width * factor).keptInside(image)
+        case let .step(_, color, diameter):
+            let factor = handle.uniformScale(for: rect, dx: dx, dy: dy, in: image)
+            let size = max(min(8, diameter), diameter * factor)
+            let center = CGPoint(x: fixed.x + CGFloat(handle.x) * size / 2,
+                                 y: fixed.y + CGFloat(handle.y) * size / 2)
+            return Self.step(center, color, size).keptInside(image)
         case let .text(value, anchor, color, current):
-            let visible = rect.intersection(image)
-            let fx = 1 + CGFloat(handle.x) * dx / max(1, visible.width)
-            let fy = 1 + CGFloat(handle.y) * dy / max(1, visible.height)
-            let factor = abs(fx - 1) > abs(fy - 1) ? fx : fy
-            let roomX = handle.x > 0 ? image.maxX - fixed.x : fixed.x - image.minX
-            let roomY = handle.y > 0 ? image.maxY - fixed.y : fixed.y - image.minY
-            let maximum = max(1, min(roomX / max(1, rect.width), roomY / max(1, rect.height)))
             var format = current
-            format.size = max(1, current.size * min(factor, maximum))
+            format.size = max(1, current.size * handle.uniformScale(for: rect, dx: dx, dy: dy, in: image))
             let item = Self.text(value, anchor, color, format)
             let opposite = handle.opposite.point(in: item.bounds)
             return item.offset(dx: fixed.x - opposite.x, dy: fixed.y - opposite.y).keptInside(image)

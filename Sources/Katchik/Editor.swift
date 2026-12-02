@@ -4,6 +4,8 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
     let canvas: AnnotationCanvas
     private var toolButtons: [ToolbarButton] = []
     private let color = NSColorWell()
+    private lazy var moreColors = NSButton(image: NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)!,
+                                           target: self, action: #selector(showColorPanel))
     private let textInspector = TextInspector()
     private var canvasTop: NSLayoutConstraint!
     private var copyFeedback: Task<Void, Never>?
@@ -71,8 +73,6 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
         color.action = #selector(changeColor)
         color.widthAnchor.constraint(equalToConstant: 20).isActive = true
         color.heightAnchor.constraint(equalToConstant: 20).isActive = true
-        let moreColors = NSButton(image: NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)!,
-                                  target: self, action: #selector(showColorPanel))
         moreColors.isBordered = false
         moreColors.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
         moreColors.contentTintColor = AppPalette.secondary
@@ -174,9 +174,9 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
     private func updateToolLabels() {
         let width = window?.contentView?.bounds.width ?? 820
         for button in toolButtons {
-            button.showsTitle = width >= 800 || button.tag == canvas.tool.rawValue
+            button.showsTitle = width >= 1160 || (width >= 700 && button.tag == canvas.tool.rawValue)
         }
-        saveButton.showsTitle = width >= 720
+        saveButton.showsTitle = width >= 800
     }
 
     func windowDidResize(_ notification: Notification) { updateToolLabels() }
@@ -195,6 +195,8 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
         undoButton.isEnabled = canvas.document.canUndo
         redoButton.isEnabled = canvas.document.canRedo
         deleteButton.isEnabled = canvas.selectedAnnotation != nil
+        color.isEnabled = canvas.canChangeColor
+        moreColors.isEnabled = canvas.canChangeColor
         if color.color != canvas.currentColor { color.color = canvas.currentColor }
         textInspector.show(canvas.currentFormat, enabled: canvas.canFormatText)
         if canvas.selectedAnnotation != nil {
@@ -206,6 +208,10 @@ final class Editor: CaptureEditorWindow, NSMenuItemValidation {
         case .rectangle: status.stringValue = "Glissez pour tracer un rectangle."
         case .oval: status.stringValue = "Glissez pour tracer un ovale."
         case .text: status.stringValue = "Cliquez pour écrire, puis validez avec Entrée."
+        case .arrow: status.stringValue = "Glissez de la base vers la pointe de la flèche."
+        case .blur: status.stringValue = "Glissez pour flouter une zone de l’image."
+        case .highlighter: status.stringValue = "Glissez sur le texte ou l’élément à surligner."
+        case .step: status.stringValue = "Cliquez pour placer la prochaine étape."
         }
     }
 

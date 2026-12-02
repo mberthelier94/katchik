@@ -27,6 +27,12 @@ import XCTest
         mouse(.leftMouseDown, p, clicks: count)
         mouse(.leftMouseUp, p, clicks: count)
     }
+
+    func drag(from start: CGPoint, through points: [CGPoint] = [], to end: CGPoint) {
+        mouse(.leftMouseDown, start)
+        for point in points { mouse(.leftMouseDragged, point) }
+        mouse(.leftMouseUp, end)
+    }
 }
 
 final class AnnotationEditingTests: XCTestCase {
@@ -37,6 +43,12 @@ final class AnnotationEditingTests: XCTestCase {
         ctx.setFillColor(CGColor(gray: 1, alpha: 1))
         ctx.fill(CGRect(x: 0, y: 0, width: 640, height: 420))
         return try XCTUnwrap(ctx.makeImage())
+    }
+
+    private func crop(_ image: CGImage, at rect: CGRect) throws -> CGImage {
+        let box = rect.integral
+        return try XCTUnwrap(image.cropping(to: CGRect(x: box.minX, y: CGFloat(image.height) - box.maxY,
+                                                      width: box.width, height: box.height)))
     }
 
     @MainActor func testSelectionResizeDeleteAndUndoPreserveOrder() async throws {
@@ -199,6 +211,120 @@ final class AnnotationEditingTests: XCTestCase {
         XCTAssertEqual(board.data(forType: .png), try ImageOutput.encoded(doc.rendered()))
         doc.append(.outline(.oval, CGRect(x: 10, y: 25, width: 35, height: 44), red, 2))
         XCTAssertEqual(copy.title, "Copier")
+    }
+
+    @MainActor func testNewToolsFromToolbarThroughCopySaveAndRelaunch() async throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let historyFolder = folder.appendingPathComponent("Captures")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = CaptureHistory(directory: historyFolder)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        var presented: Editor?
+        let app = AppDelegate(pasteboard: board, history: store, downloads: { folder },
+                              present: { presented = $0 as? Editor })
+        await app.acceptCapture(try image(), action: .annotate)
+        let editor = try XCTUnwrap(presented)
+        defer { editor.close() }
+        let driver = CanvasDriver(editor: editor)
+        let doc = driver.canvas.document
+        let root = try XCTUnwrap(editor.window?.contentView)
+        func toolbarButtons(in view: NSView) -> [ToolbarButton] {
+            view.subviews.compactMap { $0 as? ToolbarButton } + view.subviews.flatMap { toolbarButtons(in: $0) }
+        }
+        let controls = toolbarButtons(in: root)
+        func choose(_ tool: DrawingTool) throws {
+            try XCTUnwrap(controls.first { $0.title == tool.title }).performClick(nil)
+            XCTAssertEqual(driver.canvas.tool, tool)
+        }
+
+        try choose(.arrow)
+        let tail = CGPoint(x: 170, y: 340), tip = CGPoint(x: 60, y: 340)
+        driver.drag(from: tail, to: tip)
+        try choose(.selection)
+        driver.click(.init(x: 105, y: 340))
+        XCTAssertEqual(driver.canvas.selectedIndex, 0)
+        driver.drag(from: tip, to: .init(x: 80, y: 315))
+        guard case let .arrow(savedTail, savedTip, _, _) = doc.annotations.first else {
+            return XCTFail("Flèche attendue.")
+        }
+        XCTAssertEqual(savedTail.x, tail.x, accuracy: 0.01)
+        XCTAssertEqual(savedTip.x, 80, accuracy: 0.01)
+        XCTAssertEqual(savedTip.y, 315, accuracy: 0.01)
+
+        try choose(.highlighter)
+        driver.drag(from: .init(x: 260, y: 100), through: [.init(x: 305, y: 130)], to: .init(x: 350, y: 100))
+        guard case let .highlighter(points, _, width) = doc.annotations[1] else { return XCTFail("Surligneur attendu.") }
+        XCTAssertEqual(points.count, 3)
+        XCTAssertEqual(points[1].y, 130, accuracy: 0.01)
+        XCTAssertGreaterThan(width, 0)
+        try choose(.blur)
+        driver.drag(from: .init(x: 30, y: 90), to: .init(x: 150, y: 190))
+        XCTAssertFalse(driver.canvas.canChangeColor)
+        try choose(.step)
+        let stepPoints = [CGPoint(x: 390, y: 305), CGPoint(x: 460, y: 305), CGPoint(x: 530, y: 305)]
+        for point in stepPoints { driver.click(point) }
+        let tools: [DrawingTool] = [.arrow, .highlighter, .blur, .step, .step, .step]
+        XCTAssertEqual(doc.annotations.map(\.tool), tools)
+        let output = try doc.rendered()
+        let stamps = try doc.annotations.suffix(3).map { try ImageOutput.encoded(crop(output, at: $0.bounds)) }
+        XCTAssertEqual(Set(stamps).count, 3)
+
+        let lastStamp = try XCTUnwrap(doc.annotations.last?.bounds)
+        try choose(.selection)
+        driver.click(stepPoints[1])
+        editor.deleteAnnotation(nil)
+        XCTAssertEqual(doc.annotations.map(\.tool), Array(tools.dropLast()))
+        XCTAssertNotEqual(try ImageOutput.encoded(crop(doc.rendered(), at: lastStamp)), stamps.last)
+        editor.undo(nil)
+        XCTAssertEqual(try ImageOutput.encoded(crop(doc.rendered(), at: lastStamp)), stamps.last)
+
+        let png = try ImageOutput.encoded(doc.rendered())
+        editor.copy(nil)
+        editor.saveCapture(nil)
+        XCTAssertEqual(board.data(forType: .png), png)
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let saved = try XCTUnwrap(files.first { $0.pathExtension == "png" })
+        XCTAssertEqual(try Data(contentsOf: saved), png)
+
+        let reloaded = CaptureHistory(directory: historyFolder)
+        try reloaded.load()
+        let record = try XCTUnwrap(reloaded.entries.first)
+        let restored = try reloaded.document(for: record)
+        XCTAssertEqual(restored.annotations.map(\.tool), tools)
+        XCTAssertEqual(restored.undoStack.count, doc.undoStack.count)
+        XCTAssertEqual(restored.redoStack.count, doc.redoStack.count)
+        let thumb = try await reloaded.thumbnail(for: record)
+        XCTAssertEqual(thumb.width, 360)
+    }
+
+    func testBlurRegionsReplaceTransparentPixelsOnlyInsideTheirUnion() throws {
+        let ctx = try imageContext(width: 192, height: 128, colorSpace: nil)
+        ctx.setFillColor(red)
+        for x in stride(from: 0, to: 192, by: 4) {
+            ctx.fill(CGRect(x: x, y: 64, width: 2, height: 64))
+        }
+        let image = try XCTUnwrap(ctx.makeImage())
+        let doc = ImageDocument(image, annotations: [
+            .blur(CGRect(x: 16, y: 76, width: 90, height: 42)),
+            .blur(CGRect(x: 66, y: 80, width: 76, height: 38))
+        ])
+        let rendered = try doc.rendered()
+        func alpha(_ image: CGImage, x: Int, y: Int) throws -> UInt8 {
+            let pixel = try crop(image, at: CGRect(x: x, y: y, width: 1, height: 1))
+            let sample = try imageContext(width: 1, height: 1, colorSpace: nil)
+            sample.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return try XCTUnwrap(sample.data).load(fromByteOffset: 3, as: UInt8.self)
+        }
+        for x in [40, 42, 84, 86, 124, 126] {
+            let value = try alpha(rendered, x: x, y: 100)
+            XCTAssertGreaterThan(value, 45)
+            XCTAssertLessThan(value, 220)
+        }
+        XCTAssertEqual(try alpha(rendered, x: 8, y: 100), 255)
+        XCTAssertEqual(try alpha(rendered, x: 10, y: 100), 0)
+        XCTAssertEqual(try alpha(rendered, x: 84, y: 20), 0)
     }
 
     @MainActor func testLegacyLayersAndRedoSurviveNewOperationsAndRelaunch() async throws {
